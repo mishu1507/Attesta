@@ -1,12 +1,6 @@
+This project takes a new security advisory, works out whether your servers and repos are exposed, guides the fix, then **proves the vulnerability is closed on every host**, with tamper-evident evidence you can hand to a client or auditor.
 
-
-Project pitch by Aditi | November 2026 | 
-
-## The one-line pitch
-
-this project takes a new security advisory, works out whether your servers and repos are exposed, guides the fix, then **proves the vulnerability is closed on every host**, with tamper-evident evidence you can hand to a client or auditor.
-
-## The problem, in plain English
+## The problem
 
 A big vulnerability drops: a Laravel or Livewire remote code execution bug, an nginx protocol flaw. Every team with servers now has to answer four questions, fast:
 
