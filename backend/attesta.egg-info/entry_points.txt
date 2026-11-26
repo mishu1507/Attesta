@@ -1,0 +1,2 @@
+[console_scripts]
+attesta = attesta.cli.main:app

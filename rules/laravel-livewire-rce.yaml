@@ -1,0 +1,40 @@
+id: ghsa-livewire-rce
+advisory_id: CVE-2025-54068
+title: Livewire v3 property hydration / mount RCE when vulnerable component surface is reachable
+severity: critical
+version: 1
+applies_to:
+  asset_types: [repo]
+  package: livewire/livewire
+fixed_versions:
+  default: "3.6.4"
+exposed_if:
+  - version_below_fixed: true
+  - reachability_symbol_used: "Livewire\\Component"
+mitigated_if:
+  - reachability_symbol_absent: "Livewire\\Component"
+verify:
+  - type: lockfile_parse
+    target: composer.lock
+    description: Read exact installed version of livewire/livewire
+  - type: php_reachability
+    target: app/
+    description: Check if Livewire\Component is referenced in application code
+remediation:
+  - os_family: default
+    steps:
+      - "composer update livewire/livewire --with-all-dependencies"
+      - "php artisan test"
+    rollback:
+      - "git checkout composer.lock && composer install"
+    health_check: "composer show livewire/livewire"
+    downtime_risk: brief
+    downtime_warning: "Deploying updated vendor/ and restarting PHP-FPM/workers may cause a 1-2s blip unless using atomic symlink deploys."
+    zero_downtime_alternative: "Deploy via atomic release symlink (Envoy/Deployer) and reload PHP-FPM gracefully."
+tests:
+  vulnerable_fixture: fixtures/livewire_vuln.yaml
+  fixed_fixture: fixtures/livewire_fixed.yaml
+  mitigated_fixture: fixtures/livewire_mitigated.yaml
+citations:
+  - sentence: "Applications using Livewire v3 prior to 3.6.4 with active Livewire components are exposed."
+    condition: "reachability_symbol_used: Livewire\\Component"

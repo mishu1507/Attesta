@@ -1,0 +1,59 @@
+id: cve-2024-7347-nginx-mp4
+advisory_id: CVE-2024-7347
+title: nginx ngx_http_mp4_module out-of-bounds read / crash via crafted mp4
+severity: high
+version: 1
+applies_to:
+  asset_types: [host, container]
+  os: [ubuntu-22.04, ubuntu-24.04, debian-12, alpine-3.20]
+  package: nginx
+fixed_versions:
+  default: "1.27.1"
+backport_fixed_versions:
+  ubuntu-22.04: "1.18.0-6ubuntu14.5"
+  ubuntu-24.04: "1.24.0-2ubuntu7.1"
+  debian-12: "1.22.1-9+deb12u2"
+exposed_if:
+  - version_below_fixed: true
+  - config_contains: "\\bmp4\\s*;"
+mitigated_if:
+  - config_absent: "\\bmp4\\s*;"
+verify:
+  - type: package_version
+    target: nginx
+    description: Inspect installed nginx package version
+  - type: config_dump
+    target: nginx -T
+    description: Dump effective nginx configuration
+  - type: service_status
+    target: nginx
+    description: Confirm nginx service is healthy
+remediation:
+  - os_family: ubuntu-22.04
+    steps:
+      - "apt-get update && apt-get install -y --only-upgrade nginx"
+      - "nginx -t && systemctl reload nginx"
+    rollback:
+      - "apt-get install -y nginx=<previous_version>"
+      - "systemctl reload nginx"
+    health_check: "nginx -t && systemctl is-active nginx"
+    downtime_risk: none
+    downtime_warning: "Uses graceful 'systemctl reload nginx' — zero dropped connections."
+    zero_downtime_alternative: "Remove 'mp4;' from nginx config and run 'nginx -t && systemctl reload nginx'."
+  - os_family: default
+    steps:
+      - "Upgrade nginx to >= 1.27.1 or remove the 'mp4;' directive from server/location blocks"
+      - "nginx -t && systemctl reload nginx"
+    rollback:
+      - "Restore previous nginx config backup and reload service"
+    health_check: "nginx -t"
+    downtime_risk: none
+    downtime_warning: "Uses graceful reload — zero expected downtime."
+tests:
+  vulnerable_fixture: fixtures/nginx_vuln.yaml
+  fixed_fixture: fixtures/nginx_fixed.yaml
+  mitigated_fixture: fixtures/nginx_mitigated.yaml
+  unknown_fixture: fixtures/nginx_unknown.yaml
+citations:
+  - sentence: "The issue only affects nginx if the ngx_http_mp4_module is used with the 'mp4' directive in configuration."
+    condition: "config_contains: \\bmp4\\s*;"
