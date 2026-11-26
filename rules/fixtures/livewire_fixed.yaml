@@ -1,0 +1,5 @@
+asset_type: repo
+package_present: true
+package_version: "3.6.4"
+used_symbols:
+  - "Livewire\\Component"
