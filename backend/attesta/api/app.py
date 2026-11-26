@@ -5,23 +5,27 @@ from typing import Any
 import yaml
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from attesta.collector.repo import collect_repo_facts
-from attesta.collector.ssh import collect_host_facts_ssh
+from attesta.collector.ssh import collect_host_facts_ssh, collect_remote_repo_facts_ssh
 from attesta.config import settings
 from attesta.db import get_db, init_db
-from attesta.evidence.export import build_openvex_document, render_client_one_pager_html
+from attesta.drift.monitor import run_drift_check
+from attesta.evidence.export import build_csaf_document, build_openvex_document, render_client_one_pager_html
 from attesta.evidence.ledger import append_evidence, verify_evidence_chain
 from attesta.feeds.sync import sync_cisa_kev, sync_osv_for_package, upsert_advisory
+from attesta.integrations.alerts import build_ticket_payload, send_slack_webhook
+from attesta.integrations.nl_query import answer_natural_language_query
 from attesta.models import (
     Advisory,
     Approval,
     Asset,
     AssetType,
+    CompromiseSweep,
     EvidenceRecord,
     FeedSyncStatus,
     Rule,
@@ -44,12 +48,21 @@ from attesta.schemas import (
     ScanRequest,
     VerdictOut,
 )
+from attesta.sweep.analyzer import run_compromise_sweep_for_asset
 from attesta.verdicts.engine import evaluate_verdict
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    # Sync YAML rules from disk on startup so rule updates (e.g. mitigate_steps) are always reflected
+    from attesta.db import SessionLocal
+    with SessionLocal() as db:
+        if settings.rules_dir.exists():
+            for p in sorted(settings.rules_dir.rglob("*.yaml")):
+                if "fixtures" not in p.parts:
+                    _register_rule_file(db, p)
+            db.commit()
     yield
 
 
@@ -81,6 +94,7 @@ class AIDraftRuleIn(BaseModel):
 
 
 class ApplyRemediateIn(BaseModel):
+    mode: str = "patch"  # patch | mitigate
     confirm_downtime: bool = False
     dry_run: bool = True
 
@@ -209,6 +223,38 @@ async def auto_generate_from_osv(
     return {"generated": items}
 
 
+@app.post("/api/rules/auto-sync")
+def auto_sync_rules_from_inventory(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Automatically generate fixture-tested rules for advisories matching inventory OSes."""
+    advisories = db.execute(select(Advisory)).scalars().all()
+    assets = db.execute(select(Asset)).scalars().all()
+    inventory_oses = sorted({a.os_id for a in assets if a.os_id}) or ["ubuntu-22.04"]
+    existing_rules = {r.rule_id for r in db.execute(select(Rule)).scalars().all()}
+
+    generated: list[dict[str, Any]] = []
+    for adv in advisories:
+        pkgs = adv.affected_packages or []
+        for pkg in pkgs:
+            for os_id in inventory_oses:
+                slug = f"{adv.primary_id}-{pkg}-{os_id}".lower().replace("_", "-")
+                if any(slug in er or adv.primary_id.lower() in er for er in existing_rules):
+                    continue
+                rule_path, report = generate_version_rule(
+                    advisory_id=adv.primary_id,
+                    package=pkg,
+                    os_id=os_id,
+                    fixed_version="9.9.9-1",
+                    title=adv.title,
+                    severity=adv.severity,
+                    is_backport=("ubuntu" in os_id or "debian" in os_id),
+                )
+                info = _register_rule_file(db, rule_path)
+                existing_rules.add(report.rule_id)
+                generated.append(info)
+    db.commit()
+    return {"generated_count": len(generated), "generated": generated}
+
+
 @app.post("/api/rules/ai-draft")
 async def ai_draft_rule(body: AIDraftRuleIn, db: Session = Depends(get_db)) -> dict[str, Any]:
     draft = await draft_rule_with_ai(
@@ -298,10 +344,13 @@ async def run_scan(body: ScanRequest, db: Session = Depends(get_db)) -> dict[str
     results: list[dict[str, Any]] = []
 
     for asset in assets:
-        if asset.asset_type == AssetType.REPO.value and asset.repo_path:
+        if asset.asset_type == AssetType.REPO.value and asset.repo_path and asset.host and asset.ssh_user:
+            facts = await collect_remote_repo_facts_ssh(asset.host, asset.ssh_port, asset.ssh_user, asset.repo_path, rule_def)
+        elif asset.asset_type == AssetType.REPO.value and asset.repo_path:
             facts = collect_repo_facts(asset.repo_path, rule_def)
         elif asset.host and asset.ssh_user and not body.use_fixtures:
-            facts = await collect_host_facts_ssh(asset.host, asset.ssh_port, asset.ssh_user, rule_def)
+            keys = [asset.ssh_key_path] if asset.ssh_key_path else None
+            facts = await collect_host_facts_ssh(asset.host, asset.ssh_port, asset.ssh_user, rule_def, client_keys=keys)
         else:
             facts = {"asset_type": asset.asset_type, "os_id": asset.os_id, "collection_error": "No SSH/repo target configured"}
 
@@ -419,6 +468,7 @@ async def apply_remediation(rule_id: str, body: ApplyRemediateIn, db: Session = 
     result = await apply_runbook_canary_first(
         rule_def,
         assets,
+        mode=body.mode,
         confirm_downtime=body.confirm_downtime,
         dry_run=body.dry_run,
     )
@@ -484,14 +534,198 @@ def _latest_verdicts_for_rule(db: Session, rule_id: str) -> list[dict[str, Any]]
 
 
 @app.get("/api/evidence/openvex/{rule_id}")
-def export_openvex(rule_id: str, db: Session = Depends(get_db)) -> JSONResponse:
+def export_openvex(rule_id: str, db: Session = Depends(get_db)) -> Response:
+    import json
     rule_row = db.execute(select(Rule).where(Rule.rule_id == rule_id)).scalar_one_or_none()
     if rule_row is None:
         raise HTTPException(status_code=404, detail="Rule not found")
     rule_def = RuleDefinition.model_validate(yaml.safe_load(rule_row.yaml_content))
     verdicts = _latest_verdicts_for_rule(db, rule_id)
     doc = build_openvex_document(advisory_id=rule_def.advisory_id, author="Attesta", verdicts=verdicts)
-    return JSONResponse(content=doc)
+    return Response(content=json.dumps(doc, indent=2), media_type="application/json")
+
+
+@app.get("/api/evidence/csaf/{rule_id}")
+def export_csaf(rule_id: str, db: Session = Depends(get_db)) -> Response:
+    import json
+    rule_row = db.execute(select(Rule).where(Rule.rule_id == rule_id)).scalar_one_or_none()
+    if rule_row is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    rule_def = RuleDefinition.model_validate(yaml.safe_load(rule_row.yaml_content))
+    verdicts = _latest_verdicts_for_rule(db, rule_id)
+    doc = build_csaf_document(advisory_id=rule_def.advisory_id, author="Attesta", verdicts=verdicts)
+    return Response(content=json.dumps(doc, indent=2), media_type="application/json")
+
+
+# --- Tier 2: Drift Detection & Compromise Sweeps ---
+
+
+class DriftCheckIn(BaseModel):
+    rule_id: str | None = None
+    simulate_revert_asset: str | None = None
+
+
+class SweepIn(BaseModel):
+    simulate_ioc_asset: str | None = None
+
+
+@app.post("/api/drift/check")
+async def trigger_drift_check(body: DriftCheckIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    overrides = None
+    if body.simulate_revert_asset:
+        overrides = {
+            body.simulate_revert_asset: {
+                "asset_type": "host",
+                "os_id": "ubuntu-22.04",
+                "package_present": True,
+                "package_version": "1.18.0-6ubuntu14.4",
+                "config_text": "location /video { mp4; }",
+            }
+        }
+    return await run_drift_check(db, rule_id=body.rule_id, override_facts=overrides)
+
+
+@app.get("/api/drift/alerts", response_model=list[VerdictOut])
+def list_drift_alerts(db: Session = Depends(get_db)) -> list[Verdict]:
+    stmt = select(Verdict).where(Verdict.drift_reopened == True).order_by(Verdict.created_at.desc())  # noqa: E712
+    return list(db.execute(stmt).scalars().all())
+
+
+@app.post("/api/sweep/{rule_id}")
+async def trigger_compromise_sweep(rule_id: str, body: SweepIn | None = None, db: Session = Depends(get_db)) -> dict[str, Any]:
+    assets = db.execute(select(Asset)).scalars().all()
+    sweeps_out = []
+    for asset in assets:
+        mock_artifacts = None
+        if body and body.simulate_ioc_asset == asset.name:
+            mock_artifacts = {
+                "recent_tmp_files": ["/tmp/.cache_shell.php"],
+                "listening_sockets": ["tcp LISTEN 0 128 0.0.0.0:4444 php"],
+                "recent_passwd_changes": ["ubuntu:1000:/bin/bash"],
+            }
+        sw = await run_compromise_sweep_for_asset(db, asset=asset, rule_id=rule_id, mock_artifacts=mock_artifacts)
+        sweeps_out.append(
+            {
+                "id": sw.id,
+                "asset_name": asset.name,
+                "status": sw.status,
+                "findings": sw.findings,
+                "window_start": sw.window_start,
+                "window_end": sw.window_end,
+            }
+        )
+    return {"rule_id": rule_id, "sweeps": sweeps_out}
+
+
+@app.get("/api/sweeps")
+def list_sweeps(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    assets = {a.id: a.name for a in db.execute(select(Asset)).scalars().all()}
+    rows = db.execute(select(CompromiseSweep).order_by(CompromiseSweep.created_at.desc()).limit(50)).scalars().all()
+    return [
+        {
+            "id": r.id,
+            "asset_name": assets.get(r.asset_id, r.asset_id),
+            "rule_id": r.rule_id,
+            "window_start": r.window_start,
+            "window_end": r.window_end,
+            "status": r.status,
+            "findings": r.findings,
+            "created_at": r.created_at,
+        }
+        for r in rows
+    ]
+
+
+# --- Tier 3: Natural-Language Query, Push Collector & Ticketing ---
+
+
+class NLQueryIn(BaseModel):
+    question: str
+    client_tag: str | None = None
+
+
+class PushFactsIn(BaseModel):
+    asset_name: str
+    rule_id: str
+    facts: dict[str, Any]
+
+
+class NotifyIn(BaseModel):
+    provider: str = "slack"  # slack, github, jira
+    rule_id: str
+    webhook_url: str | None = None
+
+
+@app.post("/api/query")
+def nl_query(body: NLQueryIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    return answer_natural_language_query(db, body.question, client_tag=body.client_tag)
+
+
+@app.post("/api/collector/push")
+def push_collector_facts(body: PushFactsIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """No-SSH push collector endpoint: evaluates locally collected facts against an approved rule."""
+    rule_row = db.execute(select(Rule).where(Rule.rule_id == body.rule_id)).scalar_one_or_none()
+    if rule_row is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    if not rule_row.approved:
+        raise HTTPException(status_code=400, detail="Rule must be approved before evaluating pushed facts")
+
+    asset = db.execute(select(Asset).where(Asset.name == body.asset_name)).scalar_one_or_none()
+    if asset is None:
+        asset = Asset(
+            name=body.asset_name,
+            asset_type=str(body.facts.get("asset_type", "host")),
+            os_id=body.facts.get("os_id"),
+        )
+        db.add(asset)
+        db.flush()
+
+    rule_def = RuleDefinition.model_validate(yaml.safe_load(rule_row.yaml_content))
+    res = evaluate_verdict(rule_def, body.facts)
+    now = datetime.now(timezone.utc)
+    scan_run = ScanRun(rule_id=rule_def.id, trigger="push", status="completed", finished_at=now)
+    db.add(scan_run)
+    db.flush()
+
+    verdict = Verdict(
+        scan_run_id=scan_run.id,
+        asset_id=asset.id,
+        rule_id=rule_def.id,
+        state=res.state.value,
+        reasons=res.reasons,
+        raw_facts=body.facts,
+        first_exposed_at=now if res.state == VerdictState.EXPOSED else None,
+        closed_at=now if res.state in {VerdictState.PATCHED, VerdictState.BACKPORT_PATCHED, VerdictState.MITIGATED_BY_CONFIG} else None,
+    )
+    db.add(verdict)
+    append_evidence(
+        db,
+        event_type="verdict",
+        subject_id=f"{asset.name}:{rule_def.id}",
+        payload={"asset": asset.name, "source": "push_collector", "state": res.state.value, "reasons": res.reasons},
+    )
+    db.commit()
+    return {"asset_name": asset.name, "rule_id": rule_def.id, "state": res.state.value, "reasons": res.reasons}
+
+
+@app.post("/api/integrations/notify")
+async def notify_integration(body: NotifyIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    rule_row = db.execute(select(Rule).where(Rule.rule_id == body.rule_id)).scalar_one_or_none()
+    if rule_row is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    rule_def = RuleDefinition.model_validate(yaml.safe_load(rule_row.yaml_content))
+    exposed = _exposed_assets_for_rule(db, body.rule_id)
+    payload = build_ticket_payload(
+        provider=body.provider,
+        advisory_id=rule_def.advisory_id,
+        rule_id=body.rule_id,
+        exposed_assets=[a.name for a in exposed],
+        reasons=[f"{len(exposed)} exposed host(s) require remediation"],
+    )
+    dispatched = False
+    if body.provider == "slack" and body.webhook_url:
+        dispatched = await send_slack_webhook(body.webhook_url, payload)
+    return {"provider": body.provider, "dispatched": dispatched, "payload": payload}
 
 
 @app.get("/api/evidence/report/{rule_id}", response_class=HTMLResponse)

@@ -15,7 +15,8 @@ class Settings(BaseSettings):
     llm_api_key: str | None = None
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4o-mini"
-    ssh_timeout_seconds: int = 10
+    ssh_timeout_seconds: int = 20
+    ssh_key_path: str | None = None
     auto_remediate: bool = False  # Always off by default per security policy
     enable_remote_apply: bool = False  # Must be explicitly enabled for one-click apply
 

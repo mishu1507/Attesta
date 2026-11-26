@@ -48,6 +48,67 @@ def build_openvex_document(
     }
 
 
+def build_csaf_document(
+    *,
+    advisory_id: str,
+    author: str,
+    verdicts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Generate a CSAF 2.0 VEX document from verified host/repo verdicts."""
+    now = datetime.now(timezone.utc).isoformat()
+    product_tree = {
+        "branches": [
+            {
+                "category": "vendor",
+                "name": author,
+                "branches": [
+                    {
+                        "category": "product_name",
+                        "name": v["asset_name"],
+                        "product": {"name": v["asset_name"], "product_id": f"attesta-{v['asset_name']}"},
+                    }
+                    for v in verdicts
+                ],
+            }
+        ]
+    }
+    product_status: dict[str, list[str]] = {
+        "known_affected": [],
+        "fixed": [],
+        "known_not_affected": [],
+        "under_investigation": [],
+    }
+    for v in verdicts:
+        pid = f"attesta-{v['asset_name']}"
+        st = v["state"]
+        if st == VerdictState.EXPOSED.value:
+            product_status["known_affected"].append(pid)
+        elif st in {VerdictState.PATCHED.value, VerdictState.BACKPORT_PATCHED.value}:
+            product_status["fixed"].append(pid)
+        elif st in {VerdictState.MITIGATED_BY_CONFIG.value, VerdictState.NOT_APPLICABLE.value}:
+            product_status["known_not_affected"].append(pid)
+        else:
+            product_status["under_investigation"].append(pid)
+
+    return {
+        "document": {
+            "category": "csaf_vex",
+            "csaf_version": "2.0",
+            "title": f"Attesta CSAF VEX for {advisory_id}",
+            "publisher": {"category": "vendor", "name": author, "namespace": "https://attesta.local"},
+            "tracking": {
+                "id": f"ATTESTA-{advisory_id}",
+                "status": "final",
+                "version": "1",
+                "initial_release_date": now,
+                "current_release_date": now,
+            },
+        },
+        "product_tree": product_tree,
+        "vulnerabilities": [{"cve": advisory_id, "product_status": product_status}],
+    }
+
+
 _REPORT_TEMPLATE = Template(
     """<!DOCTYPE html>
 <html lang="en">

@@ -12,6 +12,7 @@ class AssetCreate(BaseModel):
     host: str | None = None
     ssh_port: int = 22
     ssh_user: str | None = None
+    ssh_key_path: str | None = None
     repo_path: str | None = None
     os_id: str | None = None
     client_tag: str = "default"

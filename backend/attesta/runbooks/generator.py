@@ -33,6 +33,7 @@ def generate_runbook(rule: RuleDefinition, exposed_assets: list[Asset]) -> dict[
                 "is_canary": asset.is_canary,
                 "os_id": os_key,
                 "steps": rb.steps if rb else ["Upgrade package to fixed version"],
+                "mitigate_steps": (rb.mitigate_steps if rb and rb.mitigate_steps else (rb.steps if rb else [])),
                 "rollback": rb.rollback if rb else ["Revert package version"],
                 "health_check": rb.health_check if rb else "Verify service health",
                 "downtime_risk": risk,
@@ -57,17 +58,19 @@ async def apply_runbook_canary_first(
     rule: RuleDefinition,
     exposed_assets: list[Asset],
     *,
+    mode: str = "patch",
     confirm_downtime: bool = False,
     dry_run: bool = True,
 ) -> dict[str, Any]:
-    """Apply remediation canary-first with downtime gate and automatic abort on canary failure."""
+    """Apply remediation (patch or mitigate) canary-first with downtime gate."""
     runbook = generate_runbook(rule, exposed_assets)
-    if runbook["highest_downtime_risk"] != "none" and not confirm_downtime:
+    effective_risk = "none" if mode == "mitigate" else runbook["highest_downtime_risk"]
+    if effective_risk != "none" and not confirm_downtime:
         return {
             "applied": False,
             "requires_downtime_confirmation": True,
-            "highest_downtime_risk": runbook["highest_downtime_risk"],
-            "message": "Downtime risk detected. Re-submit with confirm_downtime=true or use the zero-downtime alternative.",
+            "highest_downtime_risk": effective_risk,
+            "message": "Downtime risk detected. Re-submit with confirm_downtime=true or switch to mode='mitigate'.",
             "runbook": runbook,
         }
 
@@ -85,7 +88,7 @@ async def apply_runbook_canary_first(
     for asset in ordered:
         os_key = asset.os_id or "default"
         rb = _pick_runbook(rule, os_key)
-        steps = rb.steps if rb else []
+        steps = (rb.mitigate_steps or rb.steps) if (rb and mode == "mitigate") else (rb.steps if rb else [])
         health_cmd = rb.health_check if rb else "true"
 
         if dry_run or not (asset.host and asset.ssh_user):

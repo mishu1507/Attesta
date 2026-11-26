@@ -25,6 +25,9 @@ remediation:
     steps:
       - "composer update livewire/livewire --with-all-dependencies"
       - "php artisan test"
+    mitigate_steps:
+      - "php artisan route:list | grep livewire  # verify/restrict public Livewire update endpoints via WAF/middleware"
+      - "nginx -s reload || systemctl reload php*-fpm"
     rollback:
       - "git checkout composer.lock && composer install"
     health_check: "composer show livewire/livewire"

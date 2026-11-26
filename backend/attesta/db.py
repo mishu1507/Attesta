@@ -17,6 +17,11 @@ SessionLocal = sessionmaker(bind=engine, class_=Session, expire_on_commit=False)
 
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
+    if settings.database_url.startswith("sqlite"):
+        with engine.begin() as conn:
+            cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(assets)").fetchall()}
+            if "ssh_key_path" not in cols:
+                conn.exec_driver_sql("ALTER TABLE assets ADD COLUMN ssh_key_path VARCHAR(512)")
 
 
 def get_db() -> Generator[Session, None, None]:

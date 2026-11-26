@@ -96,6 +96,7 @@ class Asset(Base):
     host: Mapped[str | None] = mapped_column(String(255), nullable=True)
     ssh_port: Mapped[int] = mapped_column(Integer, default=22)
     ssh_user: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    ssh_key_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     repo_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     os_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     client_tag: Mapped[str] = mapped_column(String(128), default="default")
@@ -166,3 +167,17 @@ class FeedSyncStatus(Base):
     records_synced: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(32), default="never")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class CompromiseSweep(Base):
+    __tablename__ = "compromise_sweeps"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    asset_id: Mapped[str] = mapped_column(ForeignKey("assets.id"), index=True)
+    rule_id: Mapped[str] = mapped_column(String(128), index=True)
+    window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    status: Mapped[str] = mapped_column(String(32), default="clean")  # clean, suspicious, error
+    findings: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    raw_artifacts: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

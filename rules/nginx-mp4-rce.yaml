@@ -33,6 +33,9 @@ remediation:
     steps:
       - "apt-get update && apt-get install -y --only-upgrade nginx"
       - "nginx -t && systemctl reload nginx"
+    mitigate_steps:
+      - "grep -rl 'mp4;' /etc/nginx/ | xargs -r sed -i 's/\\bmp4\\s*;/# mp4; # mitigated by attesta/g'"
+      - "nginx -t && systemctl reload nginx"
     rollback:
       - "apt-get install -y nginx=<previous_version>"
       - "systemctl reload nginx"
@@ -42,7 +45,10 @@ remediation:
     zero_downtime_alternative: "Remove 'mp4;' from nginx config and run 'nginx -t && systemctl reload nginx'."
   - os_family: default
     steps:
-      - "Upgrade nginx to >= 1.27.1 or remove the 'mp4;' directive from server/location blocks"
+      - "Upgrade nginx to >= 1.27.1"
+      - "nginx -t && systemctl reload nginx"
+    mitigate_steps:
+      - "Remove or comment out 'mp4;' in /etc/nginx/conf.d/*.conf"
       - "nginx -t && systemctl reload nginx"
     rollback:
       - "Restore previous nginx config backup and reload service"
