@@ -17,14 +17,26 @@ def _ssh_config_files() -> list[str]:
 # Hard allowlist of read-only inspection commands. Rules can never execute arbitrary shell.
 PACKAGE_VERSION_COMMANDS = {
     "nginx": "dpkg-query -W -f='${Version}\\n' nginx 2>/dev/null || rpm -q --qf '%{VERSION}-%{RELEASE}\\n' nginx 2>/dev/null || apk info -e nginx 2>/dev/null",
+    "apache2": "dpkg-query -W -f='${Version}\\n' apache2 2>/dev/null || rpm -q --qf '%{VERSION}-%{RELEASE}\\n' httpd 2>/dev/null",
+    "postgresql": "dpkg-query -W -f='${Version}\\n' postgresql 2>/dev/null || psql --version 2>/dev/null",
+    "redis-server": "dpkg-query -W -f='${Version}\\n' redis-server 2>/dev/null || redis-server --version 2>/dev/null",
+    "openssh-server": "dpkg-query -W -f='${Version}\\n' openssh-server 2>/dev/null || ssh -V 2>&1",
 }
 
 CONFIG_DUMP_COMMANDS = {
     "nginx": "nginx -T 2>/dev/null || cat /etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf 2>/dev/null",
+    "apache2": "apache2ctl -S -M 2>/dev/null || cat /etc/apache2/apache2.conf 2>/dev/null",
+    "openssh-server": "sshd -T 2>/dev/null || cat /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null",
+    "redis-server": "cat /etc/redis/redis.conf 2>/dev/null | grep -vE '^(#|$|requirepass|masterauth)'",
+    "postgresql": "cat /etc/postgresql/*/main/pg_hba.conf 2>/dev/null | grep -vE '^(#|$)'",
 }
 
 SERVICE_STATUS_COMMANDS = {
     "nginx": "systemctl is-active nginx 2>/dev/null || pgrep -x nginx >/dev/null && echo active",
+    "apache2": "systemctl is-active apache2 2>/dev/null || pgrep -x apache2 >/dev/null && echo active",
+    "openssh-server": "systemctl is-active ssh 2>/dev/null || systemctl is-active sshd 2>/dev/null",
+    "redis-server": "systemctl is-active redis-server 2>/dev/null || pgrep -x redis-server >/dev/null && echo active",
+    "postgresql": "systemctl is-active postgresql 2>/dev/null || pgrep -x postgres >/dev/null && echo active",
 }
 
 COMPROMISE_SWEEP_COMMANDS = {
@@ -219,3 +231,58 @@ async def collect_remote_repo_facts_ssh(
     except Exception as exc:
         facts["collection_error"] = f"{type(exc).__name__}: {exc}"
     return facts
+
+
+DISCOVER_PACKAGES = [
+    "nginx",
+    "openssh-server",
+    "openssl",
+    "curl",
+    "sudo",
+    "apache2",
+    "postgresql",
+    "redis-server",
+    "php",
+]
+
+
+async def discover_server_profile_ssh(
+    host: str,
+    port: int,
+    username: str,
+    client_keys: list[str] | None = None,
+) -> dict[str, Any]:
+    """Read-only server discovery: OS, installed key packages, and active services."""
+    key_for_cli = client_keys[0] if client_keys else None
+    pkg_list = " ".join(DISCOVER_PACKAGES)
+    cmd = (
+        '. /etc/os-release 2>/dev/null && echo "OS:${ID}-${VERSION_ID}"; '
+        f'for p in {pkg_list}; do v=$(dpkg-query -W -f=\'${{Version}}\' "$p" 2>/dev/null); [ -n "$v" ] && echo "PKG:$p=$v"; done; '
+        'systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | awk \'{print "SVC:" $1}\' | head -n 25; '
+        'docker ps --format "CTR:{{.Names}}={{.Image}}" 2>/dev/null | head -n 20'
+    )
+    try:
+        out = await _run_readonly_system_ssh(host, port, username, cmd, key_for_cli)
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+    os_id = "ubuntu-22.04"
+    packages: dict[str, str] = {}
+    services: list[str] = []
+    containers: list[dict[str, str]] = []
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("OS:"):
+            os_id = line[3:].lower()
+        elif line.startswith("PKG:"):
+            kv = line[4:].split("=", 1)
+            if len(kv) == 2 and kv[1]:
+                packages[kv[0]] = kv[1]
+        elif line.startswith("SVC:"):
+            services.append(line[4:].replace(".service", ""))
+        elif line.startswith("CTR:"):
+            kv = line[4:].split("=", 1)
+            if len(kv) == 2:
+                containers.append({"name": kv[0], "image": kv[1]})
+
+    return {"os_id": os_id, "packages": packages, "active_services": services, "containers": containers}

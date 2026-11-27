@@ -16,7 +16,7 @@ def test_compromise_sweep_analyzer_clean_and_suspicious() -> None:
             "recent_passwd_changes": ["ubuntu:1000:/bin/bash"],
         }
     )
-    assert status_clean == "clean"
+    assert status_clean == "no_indicators_found"
     assert findings_clean == []
 
     status_bad, findings_bad = analyze_sweep_artifacts(

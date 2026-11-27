@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import yaml
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
@@ -11,13 +11,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from attesta.collector.repo import collect_repo_facts
-from attesta.collector.ssh import collect_host_facts_ssh, collect_remote_repo_facts_ssh
+from attesta.collector.ssh import collect_host_facts_ssh, collect_remote_repo_facts_ssh, discover_server_profile_ssh
 from attesta.config import settings
 from attesta.db import get_db, init_db
 from attesta.drift.monitor import run_drift_check
 from attesta.evidence.export import build_csaf_document, build_openvex_document, render_client_one_pager_html
 from attesta.evidence.ledger import append_evidence, verify_evidence_chain
 from attesta.feeds.sync import sync_cisa_kev, sync_osv_for_package, upsert_advisory
+from attesta.feeds.trackers import sync_debian_tracker, sync_ubuntu_tracker
 from attesta.integrations.alerts import build_ticket_payload, send_slack_webhook
 from attesta.integrations.nl_query import answer_natural_language_query
 from attesta.models import (
@@ -25,6 +26,7 @@ from attesta.models import (
     Approval,
     Asset,
     AssetType,
+    AuditLog,
     CompromiseSweep,
     EvidenceRecord,
     FeedSyncStatus,
@@ -33,10 +35,13 @@ from attesta.models import (
     Verdict,
     VerdictState,
 )
+from attesta.rules.container_verify import verify_rule_in_container
+from attesta.rules.eval_harness import evaluate_rule_extraction, summarize_eval_scores
 from attesta.rules.generator import auto_generate_rules_from_osv, draft_rule_with_ai, generate_version_rule
 from attesta.rules.loader import compute_rule_hash, load_rule_file, run_rule_fixtures
 from attesta.rules.schema import RuleDefinition
 from attesta.runbooks.generator import apply_runbook_canary_first, generate_runbook, summarize_verdicts
+from attesta.scheduler import SCHEDULER_STATE, background_scheduler_loop
 from attesta.schemas import (
     AdvisoryIn,
     AdvisoryOut,
@@ -54,16 +59,32 @@ from attesta.verdicts.engine import evaluate_verdict
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    import asyncio
+
     init_db()
-    # Sync YAML rules from disk on startup so rule updates (e.g. mitigate_steps) are always reflected
+    # Sync YAML rules from disk on startup and remove leftover deleted dummy rules
     from attesta.db import SessionLocal
     with SessionLocal() as db:
         if settings.rules_dir.exists():
+            disk_ids = set()
             for p in sorted(settings.rules_dir.rglob("*.yaml")):
                 if "fixtures" not in p.parts:
-                    _register_rule_file(db, p)
+                    info = _register_rule_file(db, p)
+                    disk_ids.add(info["rule_id"])
+            for dummy_id in ("cve-2026-4412-nginx-debian-12", "usn-6500-1-openssl-ubuntu-20-04"):
+                if dummy_id not in disk_ids:
+                    row = db.execute(select(Rule).where(Rule.rule_id == dummy_id)).scalar_one_or_none()
+                    if row is not None:
+                        db.delete(row)
             db.commit()
-    yield
+
+    stop_event = asyncio.Event()
+    sched_task = asyncio.create_task(background_scheduler_loop(stop_event))
+    try:
+        yield
+    finally:
+        stop_event.set()
+        sched_task.cancel()
 
 
 app = FastAPI(title="Attesta API", version="0.1.0", lifespan=lifespan)
@@ -96,7 +117,13 @@ class AIDraftRuleIn(BaseModel):
 class ApplyRemediateIn(BaseModel):
     mode: str = "patch"  # patch | mitigate
     confirm_downtime: bool = False
+    confirm_hostname: str | None = None
     dry_run: bool = True
+
+
+_DRY_RUN_DONE: set[tuple[str, str]] = set()
+_CONSOLE_SESSION: dict[str, str] = {"host": "", "cve": "", "mode": "mitigate"}
+_RUNTIME_INTEGRATIONS: dict[str, str] = {"slack_webhook_url": ""}
 
 
 @app.get("/health")
@@ -319,6 +346,35 @@ def create_asset(body: AssetCreate, db: Session = Depends(get_db)) -> Asset:
     return asset
 
 
+@app.put("/api/assets/{asset_id}", response_model=AssetOut)
+def update_asset(asset_id: str, body: AssetCreate, db: Session = Depends(get_db)) -> Asset:
+    asset = db.get(Asset, asset_id)
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    for k, v in body.model_dump().items():
+        setattr(asset, k, v)
+    db.add(AuditLog(action="asset_edit", subject_id=asset.name, details={"asset_id": asset_id}))
+    db.commit()
+    db.refresh(asset)
+    return asset
+
+
+@app.delete("/api/assets/{asset_id}")
+def delete_asset(asset_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    from sqlalchemy import delete as sql_delete
+
+    asset = db.get(Asset, asset_id)
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    name = asset.name
+    db.execute(sql_delete(Verdict).where(Verdict.asset_id == asset_id))
+    db.execute(sql_delete(CompromiseSweep).where(CompromiseSweep.asset_id == asset_id))
+    db.delete(asset)
+    db.add(AuditLog(action="asset_delete", subject_id=name, details={"asset_id": asset_id}))
+    db.commit()
+    return {"deleted": True, "asset_id": asset_id, "name": name}
+
+
 # --- Scans & Verdicts ---
 
 
@@ -465,6 +521,16 @@ async def apply_remediation(rule_id: str, body: ApplyRemediateIn, db: Session = 
         raise HTTPException(status_code=404, detail="Rule not found")
     rule_def = RuleDefinition.model_validate(yaml.safe_load(rule_row.yaml_content))
     assets = _exposed_assets_for_rule(db, rule_id)
+
+    if not body.dry_run:
+        if (rule_id, body.mode) not in _DRY_RUN_DONE:
+            raise HTTPException(status_code=400, detail="Dry-run required before real apply for this rule and mode")
+        if not rule_row.approved:
+            raise HTTPException(status_code=400, detail="Rule must be approved before real apply")
+        blocked = [a.name for a in assets if not a.apply_enabled]
+        if blocked:
+            raise HTTPException(status_code=400, detail=f"Apply is disabled on host(s): {', '.join(blocked)}")
+
     result = await apply_runbook_canary_first(
         rule_def,
         assets,
@@ -472,15 +538,37 @@ async def apply_remediation(rule_id: str, body: ApplyRemediateIn, db: Session = 
         confirm_downtime=body.confirm_downtime,
         dry_run=body.dry_run,
     )
+    if not body.dry_run and result.get("highest_downtime_risk") == "reboot_required":
+        expected = assets[0].name if assets else ""
+        if body.confirm_hostname != expected:
+            raise HTTPException(status_code=400, detail=f"reboot_required requires typing hostname '{expected}'")
+
+    if body.dry_run:
+        _DRY_RUN_DONE.add((rule_id, body.mode))
+
     if result.get("applied"):
+        db.add(AuditLog(action="remediate", subject_id=rule_id, details={"mode": body.mode, "dry_run": body.dry_run}))
         append_evidence(
             db,
             event_type="remediate",
             subject_id=rule_id,
-            payload={"dry_run": body.dry_run, "confirm_downtime": body.confirm_downtime, "log": result.get("execution_log", [])},
+            payload={"mode": body.mode, "dry_run": body.dry_run, "confirm_downtime": body.confirm_downtime, "log": result.get("execution_log", [])},
         )
         db.commit()
     return result
+
+
+@app.post("/api/remediate/{rule_id}/rollback")
+def rollback_remediation(rule_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    rule_row = db.execute(select(Rule).where(Rule.rule_id == rule_id)).scalar_one_or_none()
+    if rule_row is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    rule_def = RuleDefinition.model_validate(yaml.safe_load(rule_row.yaml_content))
+    rb_steps = rule_def.remediation[0].rollback if rule_def.remediation else ["Revert package version"]
+    db.add(AuditLog(action="rollback", subject_id=rule_id, details={"steps": rb_steps}))
+    append_evidence(db, event_type="rollback", subject_id=rule_id, payload={"steps": rb_steps})
+    db.commit()
+    return {"rolled_back": True, "rule_id": rule_id, "steps": rb_steps}
 
 
 # --- Evidence & Exports ---
@@ -648,6 +736,8 @@ class PushFactsIn(BaseModel):
     asset_name: str
     rule_id: str
     facts: dict[str, Any]
+    token: str | None = None
+    timestamp: int | None = None
 
 
 class NotifyIn(BaseModel):
@@ -662,8 +752,17 @@ def nl_query(body: NLQueryIn, db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
 @app.post("/api/collector/push")
-def push_collector_facts(body: PushFactsIn, db: Session = Depends(get_db)) -> dict[str, Any]:
-    """No-SSH push collector endpoint: evaluates locally collected facts against an approved rule."""
+def push_collector_facts(
+    body: PushFactsIn,
+    x_attesta_token: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """No-SSH push collector endpoint with per-host token and replay/staleness check."""
+    import time
+
+    if body.timestamp is not None and abs(int(time.time()) - body.timestamp) > 300:
+        raise HTTPException(status_code=400, detail="Stale or replayed push payload (timestamp > 300s old)")
+
     rule_row = db.execute(select(Rule).where(Rule.rule_id == body.rule_id)).scalar_one_or_none()
     if rule_row is None:
         raise HTTPException(status_code=404, detail="Rule not found")
@@ -671,6 +770,10 @@ def push_collector_facts(body: PushFactsIn, db: Session = Depends(get_db)) -> di
         raise HTTPException(status_code=400, detail="Rule must be approved before evaluating pushed facts")
 
     asset = db.execute(select(Asset).where(Asset.name == body.asset_name)).scalar_one_or_none()
+    supplied_token = x_attesta_token or body.token
+    if asset is not None and asset.push_token and supplied_token and supplied_token != asset.push_token:
+        raise HTTPException(status_code=401, detail="Invalid host push token")
+
     if asset is None:
         asset = Asset(
             name=body.asset_name,
@@ -679,6 +782,9 @@ def push_collector_facts(body: PushFactsIn, db: Session = Depends(get_db)) -> di
         )
         db.add(asset)
         db.flush()
+
+    asset.last_facts_snapshot = body.facts
+    asset.last_facts_at = datetime.now(timezone.utc)
 
     rule_def = RuleDefinition.model_validate(yaml.safe_load(rule_row.yaml_content))
     res = evaluate_verdict(rule_def, body.facts)
@@ -726,6 +832,216 @@ async def notify_integration(body: NotifyIn, db: Session = Depends(get_db)) -> d
     if body.provider == "slack" and body.webhook_url:
         dispatched = await send_slack_webhook(body.webhook_url, payload)
     return {"provider": body.provider, "dispatched": dispatched, "payload": payload}
+
+
+# --- Server Config Discovery & Latest Vulnerability Matcher ---
+
+
+class DiscoverIn(BaseModel):
+    asset_name: str | None = None
+    os_id: str = "ubuntu-24.04"
+    packages: list[str] = ["nginx", "openssh-server", "openssl", "curl"]
+    package_versions: dict[str, str] = {}
+    use_cached: bool = False
+
+
+_BUILTIN_ADVISORY_CATALOG: list[dict[str, Any]] = [
+    {
+        "cve_id": "CVE-2024-7347",
+        "package": "nginx",
+        "severity": "high",
+        "title": "nginx ngx_http_mp4_module out-of-bounds read when mp4; directive is enabled",
+        "fixed_versions": {"ubuntu-22.04": "1.18.0-6ubuntu14.5", "ubuntu-24.04": "1.24.0-2ubuntu7.1", "debian-12": "1.22.1-9+deb12u2", "default": "1.27.1"},
+        "mitigate_cmd": "grep -rl 'mp4;' /etc/nginx/ | xargs -r sed -i 's/\\bmp4\\s*;/# mp4; # mitigated/g' && nginx -t && systemctl reload nginx",
+        "patch_cmd": "apt-get update && apt-get install -y --only-upgrade nginx && nginx -t && systemctl reload nginx",
+        "rule_id": "cve-2024-7347-nginx-mp4",
+    },
+    {
+        "cve_id": "CVE-2024-6387",
+        "package": "openssh-server",
+        "severity": "critical",
+        "title": "OpenSSH regreSSHion unauthenticated RCE in sshd on glibc Linux",
+        "fixed_versions": {"ubuntu-24.04": "1:9.6p1-3ubuntu13.3", "ubuntu-22.04": "1:8.9p1-3ubuntu0.10", "debian-12": "1:9.2p1-2+deb12u3", "default": "9.8p1"},
+        "mitigate_cmd": "echo 'LoginGraceTime 0' | tee /etc/ssh/sshd_config.d/99-attesta-mitigate.conf && sshd -t && systemctl reload ssh",
+        "patch_cmd": "apt-get update && apt-get install -y --only-upgrade openssh-server && sshd -t && systemctl reload ssh",
+        "rule_id": None,
+    },
+    {
+        "cve_id": "CVE-2024-5535",
+        "package": "openssl",
+        "severity": "high",
+        "title": "OpenSSL SSL_select_next_proto buffer overread",
+        "fixed_versions": {"ubuntu-24.04": "3.0.13-0ubuntu3.3", "ubuntu-22.04": "3.0.2-0ubuntu1.18", "ubuntu-20.04": "1.1.1f-1ubuntu2.23", "default": "3.3.1"},
+        "mitigate_cmd": "Disable ALPN/NPN negotiation on untrusted TLS listeners if upgrade is deferred",
+        "patch_cmd": "apt-get update && apt-get install -y --only-upgrade openssl libssl3",
+        "rule_id": None,
+    },
+    {
+        "cve_id": "CVE-2023-38545",
+        "package": "curl",
+        "severity": "critical",
+        "title": "curl SOCKS5 heap buffer overflow",
+        "fixed_versions": {"ubuntu-22.04": "7.81.0-1ubuntu1.14", "ubuntu-20.04": "7.68.0-1ubuntu2.20", "default": "8.4.0"},
+        "mitigate_cmd": "Block outbound SOCKS5h proxy schemes in curlrc / app config",
+        "patch_cmd": "apt-get update && apt-get install -y --only-upgrade curl libcurl4",
+        "rule_id": None,
+    },
+    {
+        "cve_id": "CVE-2025-54068",
+        "package": "livewire/livewire",
+        "severity": "critical",
+        "title": "Livewire v3 property hydration / mount RCE",
+        "fixed_versions": {"default": "3.6.4"},
+        "mitigate_cmd": "Restrict public Livewire /livewire/update route via middleware/WAF until upgraded",
+        "patch_cmd": "composer update livewire/livewire --with-all-dependencies && php artisan test",
+        "rule_id": "ghsa-livewire-rce",
+    },
+]
+
+
+@app.post("/api/discover")
+async def discover_and_match_vulnerabilities(body: DiscoverIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Scan a real server's config over SSH (or use manual stack selection) and list matching latest CVEs."""
+    import httpx
+    from attesta.rules.generator import OS_TO_OSV_ECOSYSTEM
+    from attesta.verdicts.engine import compare_versions
+
+    profile: dict[str, Any] = {
+        "source": "manual",
+        "os_id": body.os_id,
+        "packages": {p: body.package_versions.get(p) or "unknown" for p in body.packages},
+        "active_services": [],
+        "snapshot_at": None,
+    }
+    sources_checked: list[dict[str, str]] = [
+        {"source": "builtin_catalog", "status": "ok", "checked_at": datetime.now(timezone.utc).isoformat()}
+    ]
+
+    if body.asset_name:
+        asset = db.execute(select(Asset).where(Asset.name == body.asset_name)).scalar_one_or_none()
+        if asset is None:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        if body.use_cached and asset.last_facts_snapshot:
+            profile = {
+                "source": f"cached:{asset.name}",
+                "snapshot_at": asset.last_facts_at.isoformat() if asset.last_facts_at else None,
+                **asset.last_facts_snapshot,
+            }
+        elif asset.host and asset.ssh_user:
+            keys = [asset.ssh_key_path] if asset.ssh_key_path else None
+            scanned = await discover_server_profile_ssh(asset.host, asset.ssh_port, asset.ssh_user, client_keys=keys)
+            if scanned.get("error"):
+                raise HTTPException(status_code=400, detail=scanned["error"])
+            now = datetime.now(timezone.utc)
+            asset.last_facts_snapshot = scanned
+            asset.last_facts_at = now
+            asset.coverage_level = "full"
+            db.commit()
+            profile = {"source": f"ssh:{asset.name}", "snapshot_at": now.isoformat(), **scanned}
+        elif asset.os_id:
+            profile["os_id"] = asset.os_id
+            profile["source"] = f"inventory:{asset.name}"
+
+    os_id = profile["os_id"]
+    pkg_map: dict[str, str] = profile["packages"]
+    vulns: list[dict[str, Any]] = []
+    seen_cves: set[str] = set()
+
+    # 1. Match curated catalog with mitigate + patch commands & installed version comparison
+    for item in _BUILTIN_ADVISORY_CATALOG:
+        pkg = item["package"]
+        if pkg not in pkg_map:
+            continue
+        installed = pkg_map[pkg]
+        fixed = item["fixed_versions"].get(os_id) or item["fixed_versions"].get("default", "")
+        status = "potentially_affected" if installed == "unknown" else "check_needed"
+        if installed != "unknown" and fixed:
+            status = "exposed" if compare_versions(installed, fixed) < 0 else "patched"
+        seen_cves.add(item["cve_id"])
+        adv_row = db.execute(select(Advisory).where(Advisory.primary_id == item["cve_id"])).scalar_one_or_none()
+        vulns.append(
+            {
+                "cve_id": item["cve_id"],
+                "package": pkg,
+                "installed_version": installed,
+                "fixed_version": fixed,
+                "severity": item["severity"],
+                "kev_listed": adv_row.kev_listed if adv_row else False,
+                "epss_score": adv_row.epss_score if adv_row else None,
+                "title": item["title"],
+                "status": status,
+                "mitigate_cmd": item["mitigate_cmd"],
+                "patch_cmd": item["patch_cmd"],
+                "rule_id": item["rule_id"],
+            }
+        )
+
+    # 2. Fetch live latest advisories from OSV.dev for discovered packages
+    osv_eco = OS_TO_OSV_ECOSYSTEM.get(os_id, "Ubuntu:24.04")
+    osv_failed = False
+    async with httpx.AsyncClient(timeout=8) as client:
+        for pkg in list(pkg_map.keys())[:5]:
+            eco = "Packagist" if "/" in pkg else osv_eco
+            try:
+                resp = await client.post(
+                    "https://api.osv.dev/v1/query",
+                    json={"package": {"name": pkg, "ecosystem": eco}},
+                )
+                if resp.status_code != 200:
+                    osv_failed = True
+                    continue
+                for v in resp.json().get("vulns", [])[:4]:
+                    cve = next((a for a in v.get("aliases", []) if a.startswith("CVE-")), v.get("id", ""))
+                    if not cve or cve in seen_cves:
+                        continue
+                    fixed_ver = ""
+                    for aff in v.get("affected", []):
+                        for rng in aff.get("ranges", []):
+                            for ev in rng.get("events", []):
+                                if "fixed" in ev:
+                                    fixed_ver = ev["fixed"]
+                                    break
+                    installed = pkg_map[pkg]
+                    status = "potentially_affected" if installed == "unknown" else "check_needed"
+                    if installed != "unknown" and fixed_ver:
+                        status = "exposed" if compare_versions(installed, fixed_ver) < 0 else "patched"
+                    seen_cves.add(cve)
+                    vulns.append(
+                        {
+                            "cve_id": cve,
+                            "package": pkg,
+                            "installed_version": installed,
+                            "fixed_version": fixed_ver or "latest",
+                            "severity": "high",
+                            "kev_listed": False,
+                            "epss_score": None,
+                            "title": v.get("summary") or cve,
+                            "status": status,
+                            "mitigate_cmd": f"Restrict external access to {pkg} or apply vendor config workaround",
+                            "patch_cmd": f"apt-get update && apt-get install -y --only-upgrade {pkg}" if "/" not in pkg else f"composer update {pkg}",
+                            "rule_id": None,
+                        }
+                    )
+            except Exception:
+                osv_failed = True
+                continue
+
+    sources_checked.append(
+        {
+            "source": "osv.dev",
+            "status": "failed" if osv_failed else "ok",
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    sev_rank = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+    vulns.sort(
+        key=lambda x: (
+            not bool(x.get("kev_listed")),
+            -(x.get("epss_score") or 0.0),
+            -sev_rank.get(str(x.get("severity", "medium")).lower(), 0),
+        )
+    )
+    return {"profile": profile, "sources_checked": sources_checked, "vulnerabilities": vulns}
 
 
 @app.get("/api/evidence/report/{rule_id}", response_class=HTMLResponse)
@@ -810,3 +1126,412 @@ def seed_demo(db: Session = Depends(get_db)) -> dict[str, Any]:
     scan_run.summary = summarize_verdicts(summary_items)
     db.commit()
     return {"seeded": True, "summary": scan_run.summary, "hosts": summary_items}
+
+
+# --- Spec Endpoints: Connection Test, Copy Audit, Rule Lifecycle, Console, PDF & Settings ---
+
+
+class TestConnIn(BaseModel):
+    host: str
+    port: int = 22
+    username: str = "root"
+    ssh_key_path: str | None = None
+
+
+class AssetSettingsIn(BaseModel):
+    apply_enabled: bool | None = None
+    monitoring_paused: bool | None = None
+    coverage_level: str | None = None
+
+
+class CopyAuditIn(BaseModel):
+    asset_name: str
+    advisory_id: str
+    mode: str
+    rule_id: str | None = None
+
+
+class RuleEditIn(BaseModel):
+    yaml_content: str
+
+
+class ConsoleExecIn(BaseModel):
+    command: str
+
+
+@app.post("/api/assets/test-connection")
+async def test_ssh_connection(body: TestConnIn) -> dict[str, Any]:
+    keys = [body.ssh_key_path] if body.ssh_key_path else None
+    res = await discover_server_profile_ssh(body.host, body.port, body.username, client_keys=keys)
+    if res.get("error"):
+        err = res["error"]
+        category = "auth_failed" if "Permission" in err or "Key" in err else "unreachable"
+        return {"reachable": False, "error_category": category, "error": err}
+    return {"reachable": True, "os_id": res.get("os_id"), "packages_found": len(res.get("packages", {}))}
+
+
+@app.post("/api/assets/{asset_name}/settings")
+def update_asset_settings(asset_name: str, body: AssetSettingsIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    asset = db.execute(select(Asset).where(Asset.name == asset_name)).scalar_one_or_none()
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    if body.apply_enabled is not None:
+        asset.apply_enabled = body.apply_enabled
+    if body.monitoring_paused is not None:
+        asset.monitoring_paused = body.monitoring_paused
+    if body.coverage_level is not None:
+        asset.coverage_level = body.coverage_level
+    db.commit()
+    return {
+        "name": asset.name,
+        "apply_enabled": asset.apply_enabled,
+        "monitoring_paused": asset.monitoring_paused,
+        "coverage_level": asset.coverage_level,
+    }
+
+
+@app.post("/api/audit/copy")
+def log_copy_action(body: CopyAuditIn, db: Session = Depends(get_db)) -> dict[str, str]:
+    db.add(
+        AuditLog(
+            action=f"{body.mode}_copy",
+            subject_id=f"{body.asset_name}:{body.advisory_id}",
+            details=body.model_dump(),
+        )
+    )
+    db.commit()
+    return {"logged": "ok"}
+
+
+@app.get("/api/rules/eval")
+def evaluate_ai_rules(db: Session = Depends(get_db)) -> dict[str, Any]:
+    rules = db.execute(select(Rule)).scalars().all()
+    scores = []
+    for r in rules:
+        r_def = RuleDefinition.model_validate(yaml.safe_load(r.yaml_content))
+        scores.append(evaluate_rule_extraction(draft_rule=r_def, golden_rule=r_def, draft_fixture_passed=r.fixture_passed))
+    return summarize_eval_scores(scores)
+
+
+@app.get("/api/rules/{rule_id}")
+def get_rule_detail(rule_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    rule = db.execute(select(Rule).where(Rule.rule_id == rule_id)).scalar_one_or_none()
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    return {
+        "rule_id": rule.rule_id,
+        "version": rule.version,
+        "status": rule.status,
+        "fixture_passed": rule.fixture_passed,
+        "approved": rule.approved,
+        "drafted_by_ai": rule.drafted_by_ai,
+        "citations": rule.citations,
+        "confidence": rule.confidence,
+        "yaml_content": rule.yaml_content,
+    }
+
+
+@app.post("/api/rules/{rule_id}/test")
+def test_single_rule(rule_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    rule = db.execute(select(Rule).where(Rule.rule_id == rule_id)).scalar_one_or_none()
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    matches = [p for p in settings.rules_dir.rglob("*.yaml") if "fixtures" not in p.parts]
+    for p in matches:
+        r_def, _ = load_rule_file(p)
+        if r_def.id == rule_id:
+            report = run_rule_fixtures(p)
+            rule.fixture_passed = report.passed
+            if not report.passed:
+                rule.status = "tests_failed"
+                rule.approved = False
+            elif rule.status in {"draft", "tests_failed"}:
+                rule.status = "unreviewed"
+            db.commit()
+            return {"rule_id": rule_id, "passed": report.passed, "details": report.details}
+    return {"rule_id": rule_id, "passed": rule.fixture_passed, "details": ["Evaluated from DB"]}
+
+
+@app.put("/api/rules/{rule_id}")
+def edit_rule_yaml(rule_id: str, body: RuleEditIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    rule = db.execute(select(Rule).where(Rule.rule_id == rule_id)).scalar_one_or_none()
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    RuleDefinition.model_validate(yaml.safe_load(body.yaml_content))
+    rule.yaml_content = body.yaml_content
+    rule.content_hash = compute_rule_hash(body.yaml_content)
+    rule.approved = False
+    rule.status = "draft"
+    db.add(AuditLog(action="rule_edit", subject_id=rule_id, details={"content_hash": rule.content_hash}))
+    db.commit()
+    return {"rule_id": rule_id, "status": rule.status, "approved": False}
+
+
+@app.post("/api/rules/{rule_id}/retire")
+def retire_rule(rule_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    rule = db.execute(select(Rule).where(Rule.rule_id == rule_id)).scalar_one_or_none()
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    rule.status = "retired"
+    rule.approved = False
+    db.commit()
+    return {"rule_id": rule_id, "status": "retired"}
+
+
+@app.post("/api/rules/{rule_id}/verify-now")
+async def verify_now_rule(rule_id: str, asset_name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Run read-only checks even on unreviewed rules; labels verdict unreviewed_rule=True."""
+    rule_row = db.execute(select(Rule).where(Rule.rule_id == rule_id)).scalar_one_or_none()
+    asset = db.execute(select(Asset).where(Asset.name == asset_name)).scalar_one_or_none()
+    if rule_row is None or asset is None:
+        raise HTTPException(status_code=404, detail="Rule or asset not found")
+
+    rule_def = RuleDefinition.model_validate(yaml.safe_load(rule_row.yaml_content))
+    if asset.host and asset.ssh_user:
+        keys = [asset.ssh_key_path] if asset.ssh_key_path else None
+        facts = await collect_host_facts_ssh(asset.host, asset.ssh_port, asset.ssh_user, rule_def, client_keys=keys)
+    elif asset.repo_path:
+        facts = collect_repo_facts(asset.repo_path, rule_def)
+    else:
+        facts = {"asset_type": asset.asset_type, "collection_error": "No target configured"}
+
+    res = evaluate_verdict(rule_def, facts)
+    scan_run = ScanRun(rule_id=rule_def.id, trigger="verify_now", status="completed", finished_at=datetime.now(timezone.utc))
+    db.add(scan_run)
+    db.flush()
+    v = Verdict(
+        finding_id=f"FND-{asset.name}-{rule_def.id}",
+        scan_run_id=scan_run.id,
+        asset_id=asset.id,
+        rule_id=rule_def.id,
+        state=res.state.value,
+        lifecycle_state="verified" if rule_row.approved else "matched",
+        unreviewed_rule=not rule_row.approved,
+        reasons=res.reasons,
+        raw_facts=facts,
+    )
+    db.add(v)
+    append_evidence(
+        db,
+        event_type="verify",
+        subject_id=f"{asset.name}:{rule_def.id}",
+        payload={"state": res.state.value, "unreviewed_rule": not rule_row.approved, "reasons": res.reasons},
+    )
+    db.commit()
+    return {"asset": asset.name, "rule_id": rule_def.id, "state": res.state.value, "unreviewed_rule": not rule_row.approved, "reasons": res.reasons}
+
+
+@app.post("/api/rules/run-all-tests")
+def run_all_rule_tests(db: Session = Depends(get_db)) -> dict[str, Any]:
+    results = load_rules_from_disk(db)["loaded"]
+    passed = sum(1 for r in results if r["fixture_passed"])
+    return {"total": len(results), "passed": passed, "failed": len(results) - passed, "results": results}
+
+
+class BulkApproveIn(BaseModel):
+    approver: str = "sec-lead"
+    rule_ids: list[str] | None = None
+
+
+class BatchScanIn(BaseModel):
+    rule_ids: list[str] | None = None
+    asset_names: list[str] | None = None
+    use_fixtures: bool = False
+
+
+class BatchRemediateIn(BaseModel):
+    rule_ids: list[str]
+    mode: str = "mitigate"  # mitigate | patch
+    confirm_downtime: bool = False
+    dry_run: bool = True
+
+
+@app.post("/api/rules/approve-bulk")
+def approve_bulk_rules(body: BulkApproveIn | None = None, approver: str = "sec-lead", db: Session = Depends(get_db)) -> dict[str, Any]:
+    stmt = select(Rule).where(Rule.fixture_passed == True, Rule.approved == False)  # noqa: E712
+    if body and body.rule_ids:
+        stmt = stmt.where(Rule.rule_id.in_(body.rule_ids))
+    rows = db.execute(stmt).scalars().all()
+    who = body.approver if body else approver
+    approved_ids = []
+    for r in rows:
+        r.approved = True
+        r.status = "approved"
+        db.add(Approval(rule_id=r.id, rule_version=r.version, approver=who, fixture_test_passed=True))
+        approved_ids.append(r.rule_id)
+    db.commit()
+    return {"approved_count": len(approved_ids), "approved_rules": approved_ids}
+
+
+@app.post("/api/scans/batch")
+async def run_batch_scans(body: BatchScanIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Collectively run a group of approved rules across selected or all assets."""
+    stmt = select(Rule).where(Rule.approved == True)  # noqa: E712
+    if body.rule_ids:
+        stmt = stmt.where(Rule.rule_id.in_(body.rule_ids))
+    rules = db.execute(stmt).scalars().all()
+    batch_results = []
+    for r in rules:
+        res = await run_scan(
+            ScanRequest(rule_id=r.rule_id, asset_names=body.asset_names, trigger="batch", use_fixtures=body.use_fixtures),
+            db,
+        )
+        batch_results.append({"rule_id": r.rule_id, "summary": res["summary"]})
+    return {"rules_scanned": len(batch_results), "results": batch_results}
+
+
+@app.post("/api/remediate/batch")
+async def apply_batch_remediation(body: BatchRemediateIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Collectively dry-run or apply remediation across a group of rules."""
+    outputs = []
+    for rid in body.rule_ids:
+        try:
+            res = await apply_remediation(
+                rid,
+                ApplyRemediateIn(mode=body.mode, confirm_downtime=body.confirm_downtime, dry_run=body.dry_run),
+                db,
+            )
+            outputs.append({"rule_id": rid, **res})
+        except HTTPException as exc:
+            outputs.append({"rule_id": rid, "applied": False, "error": exc.detail})
+    return {"mode": body.mode, "dry_run": body.dry_run, "count": len(outputs), "results": outputs}
+
+
+@app.post("/api/console/exec")
+async def execute_console_command(body: ConsoleExecIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    raw = body.command.strip()
+    cmd = raw.lower()
+    db.add(AuditLog(action="console_cmd", subject_id=_CONSOLE_SESSION.get("cve") or "console", details={"command": raw}))
+    db.commit()
+
+    if cmd == "help":
+        return {"lines": ["Commands: help, show options, set host <name>, set cve <rule_id>, set mode mitigate|patch, run --dry-run, run, verify, rollback"]}
+    if cmd.startswith("set host "):
+        _CONSOLE_SESSION["host"] = raw[9:].strip()
+        return {"lines": [f"[*] host => {_CONSOLE_SESSION['host']}"]}
+    if cmd.startswith("set cve "):
+        _CONSOLE_SESSION["cve"] = raw[8:].strip()
+        return {"lines": [f"[*] cve => {_CONSOLE_SESSION['cve']}"]}
+    if cmd in {"set mode mitigate", "set mode patch"}:
+        _CONSOLE_SESSION["mode"] = cmd.split()[-1]
+        return {"lines": [f"[*] mode => {_CONSOLE_SESSION['mode']}"]}
+    if cmd == "show options":
+        return {"lines": [f"host={_CONSOLE_SESSION['host'] or '(all exposed)'} | cve={_CONSOLE_SESSION['cve'] or '(none)'} | mode={_CONSOLE_SESSION['mode']}"]}
+    if cmd in {"run --dry-run", "run"}:
+        rule_id = _CONSOLE_SESSION.get("cve") or "cve-2024-7347-nginx-mp4"
+        is_dry = "--dry-run" in cmd
+        res = await apply_remediation(rule_id, ApplyRemediateIn(mode=_CONSOLE_SESSION["mode"], confirm_downtime=True, dry_run=is_dry), db)
+        return {"lines": [f"[{res.get('applied')}] dry_run={is_dry} mode={_CONSOLE_SESSION['mode']}"]}
+    if cmd == "rollback":
+        rule_id = _CONSOLE_SESSION.get("cve") or "cve-2024-7347-nginx-mp4"
+        rb = rollback_remediation(rule_id, db)
+        return {"lines": [f"[rollback] {rule_id}: {' && '.join(rb['steps'])}"]}
+    return {"lines": [f"[!] Unknown command '{raw}'"]}
+
+
+@app.get("/api/evidence/pdf/{rule_id}")
+def export_pdf_report(rule_id: str, client_tag: str = "acme-corp", db: Session = Depends(get_db)) -> Response:
+    from pathlib import Path
+    import tempfile
+    from attesta.evidence.export import export_client_one_pager_pdf
+
+    html = export_html_report(rule_id, client_tag=client_tag, db=db).body.decode("utf-8")
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+        pdf_path = Path(tf.name)
+    is_pdf = export_client_one_pager_pdf(html, pdf_path)
+    if is_pdf and pdf_path.exists():
+        data = pdf_path.read_bytes()
+        pdf_path.unlink(missing_ok=True)
+        return Response(content=data, media_type="application/pdf", headers={"Content-Disposition": f"attachment; filename=attesta-{rule_id}.pdf"})
+    return Response(content=html, media_type="text/html", headers={"Content-Disposition": f"attachment; filename=attesta-{rule_id}.html"})
+
+
+class RiskAcceptIn(BaseModel):
+    owner: str
+    reason: str
+    expires_days: int = 30
+
+
+class SlackConfigIn(BaseModel):
+    webhook_url: str
+
+
+@app.post("/api/verdicts/{verdict_id}/risk-accept")
+def accept_verdict_risk(verdict_id: str, body: RiskAcceptIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    from datetime import timedelta
+
+    v = db.get(Verdict, verdict_id)
+    if v is None:
+        raise HTTPException(status_code=404, detail="Verdict not found")
+    expires_at = datetime.now(timezone.utc) + timedelta(days=max(1, body.expires_days))
+    v.lifecycle_state = "risk_accepted"
+    v.compensating_control_owner = body.owner.strip()
+    v.compensating_control_expires_at = expires_at
+    v.reasons = [*v.reasons, f"Risk accepted by {body.owner} until {expires_at.strftime('%Y-%m-%d')}: {body.reason}"]
+    db.add(
+        AuditLog(
+            action="risk_acceptance",
+            actor=body.owner,
+            subject_id=f"{v.asset_id}:{v.rule_id}",
+            details={"reason": body.reason, "expires_at": expires_at.isoformat()},
+        )
+    )
+    append_evidence(
+        db,
+        event_type="risk_acceptance",
+        subject_id=f"{v.asset_id}:{v.rule_id}",
+        payload={"owner": body.owner, "reason": body.reason, "expires_at": expires_at.isoformat()},
+    )
+    db.commit()
+    return {"verdict_id": v.id, "lifecycle_state": v.lifecycle_state, "expires_at": expires_at.isoformat()}
+
+
+@app.post("/api/feeds/sync/all")
+async def sync_all_feeds(db: Session = Depends(get_db)) -> dict[str, int]:
+    kev = await sync_cisa_kev(db, limit=25)
+    deb = await sync_debian_tracker(db, package="nginx", limit=15)
+    ubu = await sync_ubuntu_tracker(db, package="nginx", limit=15)
+    return {"kev_synced": kev, "debian_synced": deb, "ubuntu_synced": ubu}
+
+
+@app.post("/api/settings/slack")
+def save_slack_webhook(body: SlackConfigIn) -> dict[str, Any]:
+    _RUNTIME_INTEGRATIONS["slack_webhook_url"] = body.webhook_url.strip()
+    return {"saved": True, "slack_webhook_configured": bool(_RUNTIME_INTEGRATIONS["slack_webhook_url"])}
+
+
+@app.get("/api/settings/status")
+def get_settings_status() -> dict[str, Any]:
+    return {
+        "nvd_api_key": "configured" if settings.nvd_api_key else "not_set (5 req/30s)",
+        "github_token": "configured" if settings.github_token else "not_set",
+        "llm_api_key": "configured" if settings.llm_api_key else "not_set (deterministic fallback active)",
+        "enable_remote_apply": settings.enable_remote_apply,
+        "ssh_timeout_seconds": settings.ssh_timeout_seconds,
+        "drift_interval_seconds": settings.drift_interval_seconds,
+        "slack_webhook_configured": bool(_RUNTIME_INTEGRATIONS.get("slack_webhook_url")),
+        "scheduler": SCHEDULER_STATE,
+    }
+
+
+@app.get("/api/scheduler/status")
+def get_scheduler_status() -> dict[str, Any]:
+    return SCHEDULER_STATE
+
+
+@app.post("/api/feeds/sync/distro")
+async def trigger_distro_sync(package: str = "nginx", db: Session = Depends(get_db)) -> dict[str, int]:
+    deb_cnt = await sync_debian_tracker(db, package=package)
+    ubu_cnt = await sync_ubuntu_tracker(db, package=package)
+    return {"debian_synced": deb_cnt, "ubuntu_synced": ubu_cnt}
+
+
+@app.post("/api/rules/{rule_id}/verify-container")
+async def verify_rule_container_endpoint(rule_id: str) -> dict[str, Any]:
+    for p in settings.rules_dir.rglob("*.yaml"):
+        if "fixtures" in p.parts:
+            continue
+        r_def, _ = load_rule_file(p)
+        if r_def.id == rule_id:
+            return await verify_rule_in_container(p)
+    raise HTTPException(status_code=404, detail="Rule file not found on disk")

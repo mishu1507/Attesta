@@ -36,6 +36,7 @@ def generate_runbook(rule: RuleDefinition, exposed_assets: list[Asset]) -> dict[
                 "mitigate_steps": (rb.mitigate_steps if rb and rb.mitigate_steps else (rb.steps if rb else [])),
                 "rollback": rb.rollback if rb else ["Revert package version"],
                 "health_check": rb.health_check if rb else "Verify service health",
+                "preflight_backup_cmd": f"tar -czf /tmp/attesta-backup-{rule.applies_to.package}.tgz /etc/{rule.applies_to.package} 2>/dev/null || true",
                 "downtime_risk": risk,
                 "downtime_warning": rb.downtime_warning if rb else "Service restart may cause brief downtime.",
                 "zero_downtime_alternative": rb.zero_downtime_alternative if rb else None,

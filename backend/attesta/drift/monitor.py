@@ -49,8 +49,18 @@ async def run_drift_check(
     for prev in targets:
         asset = assets.get(prev.asset_id)
         rule_row = rules_map.get(prev.rule_id)
-        if not asset or not rule_row:
+        if not asset or not rule_row or asset.monitoring_paused:
             continue
+
+        # Also check if a risk acceptance has expired
+        now_utc = datetime.now(timezone.utc)
+        if (
+            prev.lifecycle_state == "risk_accepted"
+            and prev.compensating_control_expires_at is not None
+            and prev.compensating_control_expires_at.replace(tzinfo=timezone.utc) < now_utc
+        ):
+            prev.lifecycle_state = "reopened"
+            prev.drift_reopened = True
 
         rule_def = RuleDefinition.model_validate(yaml.safe_load(rule_row.yaml_content))
         if override_facts and asset.name in override_facts:

@@ -33,7 +33,7 @@ def analyze_sweep_artifacts(artifacts: dict[str, Any]) -> tuple[str, list[dict[s
         if user and user not in EXPECTED_SHELL_USERS and not acct.endswith("/nologin") and not acct.endswith("/false"):
             findings.append({"category": "new_account", "detail": f"Interactive user account found: {acct}"})
 
-    status = "suspicious" if findings else "clean"
+    status = "suspicious" if findings else "no_indicators_found"
     return status, findings
 
 

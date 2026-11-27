@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o-mini"
     ssh_timeout_seconds: int = 20
     ssh_key_path: str | None = None
+    drift_interval_seconds: int = 0  # Set >0 (e.g. 300) to enable background drift re-verification
+    feed_sync_interval_seconds: int = 0  # Set >0 (e.g. 3600) to enable background feed sync
     auto_remediate: bool = False  # Always off by default per security policy
     enable_remote_apply: bool = False  # Must be explicitly enabled for one-click apply
 

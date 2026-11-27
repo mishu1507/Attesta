@@ -19,10 +19,15 @@ class AssetCreate(BaseModel):
     environment: str = "production"
     owner: str = "ops"
     is_canary: bool = False
+    coverage_level: str = "full"
+    apply_enabled: bool = False
+    monitoring_paused: bool = False
 
 
 class AssetOut(AssetCreate):
     id: str
+    push_token: str = ""
+    last_facts_at: datetime | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -57,6 +62,7 @@ class RuleOut(BaseModel):
     id: str
     rule_id: str
     version: int
+    status: str = "unreviewed"
     fixture_passed: bool
     approved: bool
     drafted_by_ai: bool
@@ -68,15 +74,20 @@ class RuleOut(BaseModel):
 
 class VerdictOut(BaseModel):
     id: str
+    finding_id: str = ""
     scan_run_id: str
     asset_id: str
     rule_id: str
     state: VerdictState
+    lifecycle_state: str = "matched"
+    unreviewed_rule: bool = False
     reasons: list[str]
     raw_facts: dict[str, Any]
     first_exposed_at: datetime | None
     closed_at: datetime | None
     drift_reopened: bool
+    compensating_control_owner: str | None = None
+    compensating_control_expires_at: datetime | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}

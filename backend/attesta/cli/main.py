@@ -8,15 +8,29 @@ import yaml
 from rich.console import Console
 from rich.table import Table
 
+from attesta.cli.banner import banner_enabled, print_banner
 from attesta.collector.repo import collect_repo_facts
 from attesta.collector.ssh import collect_host_facts_ssh
 from attesta.rules.loader import load_rule_file, run_rule_fixtures
 from attesta.verdicts.engine import evaluate_verdict
 
-app = typer.Typer(name="attesta", help="Attesta — Prove vulnerabilities are closed on every host.")
+app = typer.Typer(name="attesta", help="Attesta: prove vulnerabilities are closed on every host.")
 rule_app = typer.Typer(help="Test and inspect YAML exposure rules.")
 app.add_typer(rule_app, name="rule")
 console = Console()
+
+
+@app.callback(invoke_without_command=True)
+def main(
+    ctx: typer.Context,
+    no_banner: bool = typer.Option(False, "--no-banner", help="Hide the startup banner."),
+    banner: bool = typer.Option(False, "--banner", help="Show the banner even when not on a terminal."),
+) -> None:
+    """Attesta: prove vulnerabilities are closed on every host."""
+    if banner_enabled(force=banner, quiet=no_banner):
+        print_banner()
+    if ctx.invoked_subcommand is None:
+        console.print(ctx.get_help())
 
 
 @rule_app.command("test")
@@ -63,6 +77,20 @@ def scan(
 @app.command("ui")
 def ui(host: str = "127.0.0.1", port: int = 8000) -> None:
     """Start the Attesta API & local web server."""
+    uvicorn.run("attesta.api.app:app", host=host, port=port, reload=False)
+
+
+@app.command("demo")
+def demo(host: str = "127.0.0.1", port: int = 8000) -> None:
+    """Seed the 5-host demo scenario and launch Attesta immediately."""
+    from attesta.api.app import seed_demo
+    from attesta.db import SessionLocal, init_db
+
+    init_db()
+    with SessionLocal() as db:
+        res = seed_demo(db)
+    console.print(f"[green]Demo seeded:[/green] {res['summary']}")
+    console.print(f"Open Swagger UI at http://{host}:{port}/docs")
     uvicorn.run("attesta.api.app:app", host=host, port=port, reload=False)
 
 
