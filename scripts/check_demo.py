@@ -32,6 +32,15 @@ def main():
         ledger = get("/evidence/verify")
         assert ledger["total_records"] == 6 and ledger["valid"]
         print("Verified five observations and one signed offline recheck")
+        from concurrent.futures import ThreadPoolExecutor
+        started = time.monotonic()
+        def verify_read(_):
+            snapshot = get("/overview")
+            assert snapshot["assets"] == 5 and snapshot["ledger"]["valid"]
+            assert snapshot["ledger"]["records"] == 6
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(verify_read, range(60)))
+        print(f"Verified 60 concurrent-workload reads in {time.monotonic()-started:.2f}s")
 
 
 if __name__ == "__main__":

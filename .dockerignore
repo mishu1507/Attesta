@@ -8,3 +8,17 @@
 **/.env*
 .git
 **/.attesta-quarantine/
+**/*.sqlite
+**/*.sqlite3
+**/*-wal
+**/*-shm
+**/*-journal
+**/*.zip
+**/*.dump
+**/*.bak
+**/*.p12
+**/*.pfx
+**/*.pem
+**/.env*
+!**/.env.example
+**/content.bin

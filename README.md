@@ -19,6 +19,30 @@ Attesta ends every check in one of **six deterministic states** (never using an 
 
 ---
 
+## Required action for older installations
+
+A former development evidence signing key and SQLite database were included in earlier Git
+commits. Those commits remain accessible. Treat data from them as disclosed. The known signer
+is revoked by public fingerprint, including for YARA bundles. Do not copy a key or database
+out of repository history to start an installation.
+
+Run `attesta doctor --json` in the installation's normal state directory. Affected installations
+must stop API, collector and scheduled writers and take a protected database backup first.
+Only if the configured evidence key is the revoked one, run `attesta rotate-exposed`.
+For Compose, stop the API, keep PostgreSQL available and use
+`docker compose run --rm api attesta rotate-exposed`. Then run the doctor check again, save
+the new public fingerprint independently and back up the new identity and matching database.
+Restrict state and backup access to the service account, including Windows filesystem ACLs.
+
+Rotation refuses unrelated keys. It moves former records into the forensic-only
+`revoked_evidence` table and creates a new ledger with a replacement event. Historical
+signatures are untrusted. Reassess hosts and re-establish baselines, approvals and recovery
+sets from independently trusted files. Do not rely on evidence or exports from the old key.
+If interrupted after database commit but before the key rename, keep the pending key file
+and rerun the command. If the pending key and database do not match, stop and recover from
+a consistent backup. Do not erase a pending key. Revoke any other credentials exposed by a
+previous deployment separately.
+
 ## Local access
 
 No third-party API keys are required for the local demo, installed rules, ledger or dashboard.
@@ -416,6 +440,21 @@ sensitive asset names. Restrict access to exported files. Printing an HTML repor
 optional. Reports summarize the local database and are separate from cryptographic proof.
 
 ### Release checklist
+
+- Enable the repository-local pre-commit guard with `git config --local core.hooksPath .githooks`
+  after reviewing it. Run `python scripts/check_secrets.py` to check the Git index. CI repeats
+  the check, and the ZIP builder checks the release contents before replacing the output.
+  These checks cover known runtime file types, SQLite headers and PEM private keys. Review
+  staged changes for application-specific secrets as well.
+- Use the included packaged deployment checks in an empty disposable environment. They exercise
+  concurrent dashboard reads, a PostgreSQL dump restored into a separate temporary database,
+  signature verification, API restart and a Linux container with networking disabled.
+  Treat these as regression checks. Size production resources and recovery objectives from
+  representative workloads. Operate one API worker per deployment.
+- Rotating collector credentials stores a digest. Older collector credentials are converted
+  after their next authenticated push. Identical accepted payloads within the timestamp window
+  return HTTP 409. Resend only genuinely new observations.
+
 
 - Build the source bundle with `python scripts/build_release.py`. Check the accompanying
   SHA-256 file against a trusted copy. A checksum does not authenticate the publisher.

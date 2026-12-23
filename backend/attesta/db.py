@@ -15,7 +15,7 @@ connect_args = {"check_same_thread": False} if settings.database_url.startswith(
 database_url = make_url(settings.database_url)
 if settings.database_password_file and database_url.get_backend_name() == "postgresql":
     database_url = database_url.set(password=settings.database_password_file.read_text().strip())
-engine = create_engine(database_url, echo=False, future=True, connect_args=connect_args)
+engine = create_engine(database_url, echo=False, pool_pre_ping=True, future=True, connect_args=connect_args)
 SessionLocal = sessionmaker(bind=engine, class_=Session, expire_on_commit=False)
 
 

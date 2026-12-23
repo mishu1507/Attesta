@@ -28,6 +28,7 @@ from attesta.models import (
     Asset,
     AssetType,
     AuditLog,
+    CollectorReceipt,
     CompromiseSweep,
     EvidenceRecord,
     FeedSyncStatus,
@@ -63,6 +64,9 @@ async def lifespan(_: FastAPI):
     import asyncio
 
     from attesta.api.access import admin_password
+    from attesta.evidence.identity import read_key
+    if settings.evidence_key_path.exists() or settings.evidence_key_path.is_symlink():
+        read_key(settings.evidence_key_path)
     admin_password()
     init_db()
     # Sync YAML rules from disk on startup and remove leftover deleted dummy rules
@@ -364,15 +368,22 @@ def create_asset(body: AssetCreate, db: Session = Depends(get_db)) -> Asset:
     return asset
 
 
+def _collector_digest(token: str) -> str:
+    import base64
+    from hashlib import sha256
+    return "sha256:" + base64.b64encode(sha256(token.encode()).digest()).decode()
+
+
 @app.post("/api/assets/{asset_id}/rotate-token")
 def rotate_token(asset_id: str, db: Session = Depends(get_db)):
     from secrets import token_hex
     asset = db.get(Asset, asset_id)
     if asset is None:
         raise HTTPException(status_code=404, detail="Asset not found")
-    asset.push_token = token_hex(32)
+    token = token_hex(32)
+    asset.push_token = _collector_digest(token)
     db.commit()
-    return {"push_token": asset.push_token}
+    return {"push_token": token}
 
 
 @app.put("/api/assets/{asset_id}", response_model=AssetOut)
@@ -797,8 +808,12 @@ def push_collector_facts(
 
     asset = db.execute(select(Asset).where(Asset.name == body.asset_name)).scalar_one_or_none()
     from secrets import compare_digest
-    if not (asset and asset.push_token and x_attesta_token and
-            compare_digest(x_attesta_token.encode(), asset.push_token.encode())):
+    if not (asset and asset.push_token and x_attesta_token):
+        raise HTTPException(status_code=401, detail="Invalid collector credentials")
+    expected = asset.push_token
+    if not expected.startswith("sha256:"):
+        expected = _collector_digest(expected)
+    if not compare_digest(_collector_digest(x_attesta_token), expected):
         raise HTTPException(status_code=401, detail="Invalid collector credentials")
 
     rule_row = db.execute(select(Rule).where(Rule.rule_id == body.rule_id)).scalar_one_or_none()
@@ -807,6 +822,19 @@ def push_collector_facts(
     if not rule_row.approved:
         raise HTTPException(status_code=400, detail="Rule must be approved before evaluating pushed facts")
 
+    import json
+    from hashlib import sha256
+    from sqlalchemy import delete
+    from sqlalchemy.exc import IntegrityError
+    receipt = sha256(json.dumps(body.model_dump(), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    db.execute(delete(CollectorReceipt).where(CollectorReceipt.expires < int(time.time())))
+    db.add(CollectorReceipt(digest=receipt, expires=body.timestamp + 300))
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Duplicate collector submission") from exc
+    asset.push_token = expected
     asset.last_facts_snapshot = body.facts
     asset.last_facts_at = datetime.now(timezone.utc)
 

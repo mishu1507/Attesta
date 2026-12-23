@@ -4,7 +4,7 @@ from datetime import timezone
 from sqlalchemy import func, select
 
 from attesta.evidence.ledger import verify_evidence_chain
-from attesta.models import Asset, EvidenceRecord, ScanRun, Verdict
+from attesta.models import Asset, EvidenceRecord, RevokedEvidence, ScanRun, Verdict
 
 
 def overview(db):
@@ -34,7 +34,8 @@ def overview(db):
 
     chain = verify_evidence_chain(db)
     return dict(assets=assets, unassessed=assets - assessed, verdicts=counts, jobs=running,
-                ledger=dict(valid=chain.valid, records=chain.total_records),
+                ledger=dict(valid=chain.valid, records=chain.total_records,
+                            archived_untrusted=db.scalar(select(func.count()).select_from(RevokedEvidence))),
                 malware=last("malware_scan", ["scanned", "flagged", "status", "trigger"]),
                 integrity=last("integrity_check", ["counts", "status"]),
                 hardening=last("hardening_assessment", ["counts", "coverage"]),

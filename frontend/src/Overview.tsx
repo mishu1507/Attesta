@@ -4,7 +4,7 @@ import "./overview.css";
 type Result = {time:string; id:string};
 type Report = {
   assets:number; unassessed:number; verdicts:Record<string,number>; jobs:number;
-  ledger:{valid:boolean;records:number};
+  ledger:{valid:boolean;records:number;archived_untrusted:number};
   malware: (Result & {flagged:number; scanned:number; status:string; trigger:string}) | null;
   integrity: (Result & {status:string; counts:Record<string,number>}) | null;
   hardening: (Result & {counts:Record<string,number>}) | null;
@@ -43,6 +43,9 @@ export default function Overview({base, history, reports}: {base:string;history?
   ] as const;
   return <section className="overview">
     <div className="ov-line"><strong>Local assessments</strong><div>{reports && <button onClick={reports}>Open reports</button>} {history && <button onClick={history}>View history</button>} {reload}</div></div>
+    {l.archived_untrusted > 0 && <article role="status"><strong>Signing key replaced</strong>
+      <p>{l.archived_untrusted} records from a revoked signer are archived and excluded from verified evidence. Reassess affected assets before relying on old results.</p>
+    </article>}
     {!total && <article>
       <strong>Start with a local assessment</strong>
       <ol style={{lineHeight:1.9}}>

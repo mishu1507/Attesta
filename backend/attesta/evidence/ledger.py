@@ -1,13 +1,12 @@
-import os
 import base64
 import json
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from cryptography.hazmat.primitives import serialization
+from attesta.evidence.identity import read_key, generate
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from attesta.config import settings
@@ -20,20 +19,11 @@ GENESIS_HASH = "0" * 64
 def _load_or_create_signing_key(key_path: Path | None = None) -> Ed25519PrivateKey:
     path = key_path or settings.evidence_key_path
     if path.exists():
-        raw = path.read_bytes()
-        key = serialization.load_pem_private_key(raw, password=None)
-        assert isinstance(key, Ed25519PrivateKey)
-        return key
-    key = Ed25519PrivateKey.generate()
-    pem = key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption(),
-    )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
-        stream.write(pem)
-    return key
+        return read_key(path)
+    try:
+        return generate(path)
+    except FileExistsError:
+        return read_key(path)
 
 
 def _canonical_json(data: dict[str, Any]) -> bytes:
@@ -71,6 +61,12 @@ def append_evidence(
     key_path: Path | None = None,
 ) -> EvidenceRecord:
     """Append a hash-chained, Ed25519-signed record to the evidence ledger."""
+    # Lock before reading the head, also when the ledger is still empty.
+    conn = db.connection()
+    if conn.dialect.name == "postgresql":
+        conn.exec_driver_sql("SELECT pg_advisory_xact_lock(61723420)")
+    elif conn.dialect.name == "sqlite" and not conn.connection.driver_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
     stmt = select(EvidenceRecord).order_by(EvidenceRecord.sequence.desc()).limit(1)
     last = db.execute(stmt).scalar_one_or_none()
 
@@ -111,29 +107,34 @@ def append_evidence(
 
 def verify_evidence_chain(db: Session, key_path: Path | None = None) -> EvidenceVerifyOut:
     """Verify hash chaining and Ed25519 signatures across the entire evidence ledger."""
-    stmt = select(EvidenceRecord).order_by(EvidenceRecord.sequence.asc())
-    records = db.execute(stmt).scalars().all()
-    if not records:
+    total = db.scalar(select(func.count()).select_from(EvidenceRecord))
+    stmt = (select(EvidenceRecord).order_by(EvidenceRecord.sequence.asc())
+            .limit(total).execution_options(yield_per=32, populate_existing=True))
+    records = db.scalars(stmt)
+    path = key_path or settings.evidence_key_path
+    if not total and not path.exists() and not path.is_symlink():
         return EvidenceVerifyOut(valid=True, total_records=0)
+    if not path.exists():
+        return EvidenceVerifyOut(valid=False, total_records=total, reason="Missing signing key")
+    try:
+        pub: Ed25519PublicKey = read_key(path).public_key()
+    except (OSError, ValueError) as exc:
+        return EvidenceVerifyOut(valid=False, total_records=total, reason=str(exc))
 
-    if not (key_path or settings.evidence_key_path).exists():
-        return EvidenceVerifyOut(valid=False, total_records=len(records), reason="Missing signing key")
-    priv = _load_or_create_signing_key(key_path)
-    pub: Ed25519PublicKey = priv.public_key()
-
+    idx = 0
     expected_prev = GENESIS_HASH
     for idx, rec in enumerate(records, start=1):
         if rec.sequence != idx:
             return EvidenceVerifyOut(
                 valid=False,
-                total_records=len(records),
+                total_records=total,
                 broken_at_sequence=rec.sequence,
                 reason=f"Sequence gap: expected {idx}, got {rec.sequence}",
             )
         if rec.prev_hash != expected_prev:
             return EvidenceVerifyOut(
                 valid=False,
-                total_records=len(records),
+                total_records=total,
                 broken_at_sequence=rec.sequence,
                 reason="prev_hash mismatch (chain tampered)",
             )
@@ -148,7 +149,7 @@ def verify_evidence_chain(db: Session, key_path: Path | None = None) -> Evidence
         if recomputed != rec.record_hash:
             return EvidenceVerifyOut(
                 valid=False,
-                total_records=len(records),
+                total_records=total,
                 broken_at_sequence=rec.sequence,
                 reason="record_hash mismatch (payload tampered)",
             )
@@ -157,10 +158,12 @@ def verify_evidence_chain(db: Session, key_path: Path | None = None) -> Evidence
         except Exception:
             return EvidenceVerifyOut(
                 valid=False,
-                total_records=len(records),
+                total_records=total,
                 broken_at_sequence=rec.sequence,
                 reason="Ed25519 signature verification failed",
             )
         expected_prev = rec.record_hash
 
-    return EvidenceVerifyOut(valid=True, total_records=len(records))
+    if idx != total:
+        return EvidenceVerifyOut(valid=False, total_records=total, reason="Ledger changed during verification")
+    return EvidenceVerifyOut(valid=True, total_records=total)

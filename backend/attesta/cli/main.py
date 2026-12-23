@@ -152,9 +152,24 @@ def local_status(as_json: bool = typer.Option(False, "--json")):
         ledger = data["ledger"]
         label = "empty" if not ledger["records"] else ("verified" if ledger["valid"] else "INVALID")
         table.add_row("Ledger", f"{label} ({ledger['records']} records)")
+        if ledger.get("archived_untrusted"):
+            table.add_row("Revoked evidence", f"{ledger['archived_untrusted']} untrusted records archived")
         console.print(table)
     if not data["ledger"]["valid"]:
         raise typer.Exit(1)
+
+
+@app.command("rotate-exposed")
+def rotate_exposed_command(yes: bool = typer.Option(False, "--yes")):
+    """Archive compromised evidence and replace only a known revoked key. Stop all writers first."""
+    from attesta.config import settings
+    from attesta.evidence.rotation import rotate_exposed
+    from attesta.malware.commands import session, output
+    if not yes:
+        typer.confirm("Stop all writers first. Archive revoked records and replace the exposed key?",
+                      abort=True)
+    with session() as db:
+        output(rotate_exposed(db, settings.evidence_key_path))
 
 
 @app.command("init")

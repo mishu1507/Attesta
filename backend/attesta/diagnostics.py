@@ -7,6 +7,16 @@ from attesta.models import EvidenceRecord
 
 def storage_ready(db):
     last = db.scalar(select(EvidenceRecord.sequence).order_by(EvidenceRecord.sequence.desc()).limit(1))
+    from attesta.evidence.identity import read_key
+    if settings.evidence_key_path.exists():
+        try:
+            key = read_key(settings.evidence_key_path)
+            if last:
+                import base64
+                row = db.scalar(select(EvidenceRecord).where(EvidenceRecord.sequence == last))
+                key.public_key().verify(base64.b64decode(row.signature), row.record_hash.encode())
+        except Exception:
+            return False
     return (settings.admin_password_file.is_file() and settings.admin_password_file.stat().st_size > 0
             and (last is None or settings.evidence_key_path.is_file()))
 
@@ -21,6 +31,9 @@ def diagnostics():
         with SessionLocal() as db:
             checks["database"] = "ok"
             result = verify_evidence_chain(db)
+            if settings.evidence_key_path.exists() and result.valid:
+                from attesta.evidence.identity import fingerprint, read_key
+                checks["signer_sha256"] = fingerprint(read_key(settings.evidence_key_path).public_key())
             checks["ledger"] = ("ok" if result.total_records else "empty") if result.valid else "failed"
     except Exception:
         checks["ledger" if "database" in checks else "database"] = "failed"

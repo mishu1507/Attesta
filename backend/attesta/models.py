@@ -155,6 +155,21 @@ class Verdict(Base):
     asset: Mapped[Asset] = relationship(back_populates="verdicts")
 
 
+class CollectorReceipt(Base):
+    __tablename__ = "collector_receipts"
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires: Mapped[int] = mapped_column(Integer, index=True)
+
+
+class RevokedEvidence(Base):
+    """Forensic-only archive. Never used for approvals, restores or evidence reports."""
+    __tablename__ = "revoked_evidence"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    revoked_signer: Mapped[str] = mapped_column(String(64))
+    original: Mapped[dict] = mapped_column(JSON)
+    retired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class EvidenceRecord(Base):
     __tablename__ = "evidence_records"
 

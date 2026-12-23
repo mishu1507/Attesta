@@ -50,6 +50,16 @@ def test_tier3_nl_query_push_collector_ticketing_and_autosync(tmp_path: Path, mo
         assert push_res.status_code == 200
         assert push_res.json()["state"] == "backport_patched"
 
+        import json
+        replay = client.post("/api/collector/push", json=json.loads(push_res.request.content),
+                             headers={"X-Attesta-Token": token})
+        assert replay.status_code == 409
+        from attesta.models import Asset
+        from attesta.db import SessionLocal
+        with SessionLocal() as db:
+            stored = db.get(Asset, asset["id"]).push_token
+            assert stored != token and stored.startswith("sha256:")
+
         # 3. Ticketing payload preview
         notify_res = client.post(
             "/api/integrations/notify",

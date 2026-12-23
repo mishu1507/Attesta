@@ -12,14 +12,15 @@ jobs:
   attesta:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - run: python scripts/check_secrets.py
       - run: pip install -e ".[dev]"
       - run: pip check
       - run: python -m pytest -q
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
       - run: npm ci && npm run build
@@ -36,6 +37,7 @@ jobs:
           test "$(docker compose exec -T api id -u)" != 0
           docker compose exec -T api attesta --no-banner doctor --json
           docker compose exec -T api python - < scripts/check_demo.py
+          python scripts/check_restore.py --project attesta
           docker run --rm --network none -i "$(docker compose images -q api)" python - < scripts/check_offline_linux.py
           docker compose down
       - name: Test Attesta YAML rules

@@ -1,6 +1,10 @@
 from pathlib import Path
 import zipfile
 from hashlib import sha256
+if __package__:
+    from .check_secrets import unsafe
+else:
+    from check_secrets import unsafe
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
@@ -21,11 +25,32 @@ INCLUDE_DIRS = ["backend", "rules", "frontend", "scripts"]
 EXCLUDE_PARTS = {".attesta-quarantine", "node_modules", "__pycache__", ".pytest_cache", ".git", "attesta.egg-info", "dist"}
 
 
+def write_source(zf, path):
+    name = path.relative_to(ROOT).as_posix()
+    if path.is_symlink() or not path.resolve().is_relative_to(ROOT.resolve()):
+        raise ValueError(f"Refusing external release input: {name}")
+    data = path.read_bytes()
+    if unsafe(name, data):
+        raise ValueError(f"Refusing sensitive release input: {name}")
+    zf.writestr("attesta/" + name, data)
+
+
 def build_zip() -> Path:
-    with zipfile.ZipFile(OUT_ZIP, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(dir=OUT_ZIP.parent) as work:
+        candidate = Path(work) / "bundle.zip"
+        assemble(candidate)
+        candidate.replace(OUT_ZIP)
+    checksum = sha256(OUT_ZIP.read_bytes()).hexdigest()
+    OUT_ZIP.with_suffix(".zip.sha256").write_text(f"{checksum}  {OUT_ZIP.name}\n", encoding="ascii")
+    return OUT_ZIP
+
+
+def assemble(candidate):
+    with zipfile.ZipFile(candidate, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for rel in INCLUDE_FILES:
             p = ROOT / rel
-            zf.write(p, arcname=f"attesta/{rel}")
+            write_source(zf, p)
         for d in INCLUDE_DIRS:
             base = ROOT / d
             if not base.is_dir():
@@ -35,10 +60,7 @@ def build_zip() -> Path:
                     continue
                 if p.name.lower().startswith(".env") or p.name.lower().endswith((".key", ".db", ".pem", ".sqlite", ".sqlite3", "-wal", "-shm", ".pfx", ".p12")) or any(part in EXCLUDE_PARTS for part in p.relative_to(ROOT).parts):
                     continue
-                zf.write(p, arcname=f"attesta/{p.relative_to(ROOT).as_posix()}")
-    checksum = sha256(OUT_ZIP.read_bytes()).hexdigest()
-    OUT_ZIP.with_suffix(".zip.sha256").write_text(f"{checksum}  {OUT_ZIP.name}\n", encoding="ascii")
-    return OUT_ZIP
+                write_source(zf, p)
 
 
 if __name__ == "__main__":
