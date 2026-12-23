@@ -51,6 +51,11 @@ def test_missing_identity_does_not_replace_key(tmp_path):
             append_evidence(session, **args)
         assert not path.exists()
         path.write_bytes(original)
+        import os
+        if os.name == "posix":
+            path.chmod(0o644)
+            assert not verify_evidence_chain(session, path).valid
+        path.chmod(0o600)
         assert verify_evidence_chain(session, path).valid
 
 
