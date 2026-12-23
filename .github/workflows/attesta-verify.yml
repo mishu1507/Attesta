@@ -23,8 +23,12 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: "22"
-      - run: npm ci && npm run build
+      - run: npm ci && npm audit --audit-level=high && npm run build
         working-directory: frontend
+      - name: Prepare isolated dependency auditor
+        run: |
+          python -m venv "$RUNNER_TEMP/auditor"
+          "$RUNNER_TEMP/auditor/bin/python" -m pip install pip-audit
       - run: python scripts/build_release.py
       - name: Test packaged deployment
         run: |
@@ -36,6 +40,8 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/assets)" = 401
           test "$(docker compose exec -T api id -u)" != 0
           docker compose exec -T api attesta --no-banner doctor --json
+          docker compose exec -T api python -m pip list --format=freeze | grep -vi '^attesta==' > "$RUNNER_TEMP/runtime.txt"
+          "$RUNNER_TEMP/auditor/bin/pip-audit" --no-deps --disable-pip -r "$RUNNER_TEMP/runtime.txt"
           docker compose exec -T api python - < scripts/check_demo.py
           python scripts/check_restore.py --project attesta
           docker run --rm --network none -i "$(docker compose images -q api)" python - < scripts/check_offline_linux.py

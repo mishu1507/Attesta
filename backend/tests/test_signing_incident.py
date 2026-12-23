@@ -89,6 +89,7 @@ def test_restored_revoked_key_not_ready(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "evidence_key_path", key)
     monkeypatch.setattr(settings, "admin_password_file", tmp_path / "admin.key")
     settings.admin_password_file.write_text("test-only")
+    settings.admin_password_file.chmod(0o600)
     with Session(engine) as db:
         add(db, key)
         assert storage_ready(db)

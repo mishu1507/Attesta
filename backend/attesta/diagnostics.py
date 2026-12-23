@@ -3,6 +3,7 @@ from sqlalchemy import select
 from attesta.config import settings
 from attesta.db import SessionLocal, init_db
 from attesta.models import EvidenceRecord
+from attesta.private_file import read_private
 
 
 def storage_ready(db):
@@ -17,8 +18,11 @@ def storage_ready(db):
                 key.public_key().verify(base64.b64decode(row.signature), row.record_hash.encode())
         except Exception:
             return False
-    return (settings.admin_password_file.is_file() and settings.admin_password_file.stat().st_size > 0
-            and (last is None or settings.evidence_key_path.is_file()))
+    try:
+        read_private(settings.admin_password_file)
+    except (OSError, ValueError):
+        return False
+    return last is None or settings.evidence_key_path.is_file()
 
 
 def diagnostics():

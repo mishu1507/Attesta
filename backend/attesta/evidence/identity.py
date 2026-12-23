@@ -2,6 +2,7 @@
 import os
 from hashlib import sha256
 from pathlib import Path
+from attesta.private_file import read_private
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -22,7 +23,7 @@ def read_key(path: Path, *, for_retirement=False) -> Ed25519PrivateKey:
     if path.is_symlink() or not path.is_file():
         raise ValueError("Expected a regular evidence key file")
     try:
-        private = serialization.load_pem_private_key(path.read_bytes(), password=None)
+        private = serialization.load_pem_private_key(read_private(path), password=None)
     except (ValueError, TypeError) as exc:
         raise ValueError("Invalid signing key file") from exc
     if not isinstance(private, Ed25519PrivateKey):

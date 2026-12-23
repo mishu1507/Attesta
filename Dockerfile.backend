@@ -7,7 +7,9 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY backend ./backend
 COPY --chown=10001:10001 rules ./rules
-RUN --mount=type=cache,target=/root/.cache/pip pip install . && pip check
+RUN --mount=type=cache,target=/root/.cache/pip \
+    export PIP_CACHE_DIR=/root/.cache/pip && \
+    python -m pip install --upgrade "pip>=26.2,<27" && python -m pip install . && python -m pip check
 
 ENV ATTESTA_RULES_DIR=/app/rules
 WORKDIR /state

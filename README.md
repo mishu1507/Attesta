@@ -553,3 +553,22 @@ attesta ui --host 127.0.0.1 --port 8000
 pytest backend/tests/test_attesta_core.py -k "not ai_rule_drafter" -v
 pytest backend/tests/test_tier2.py -v
 ```
+
+## Deployment checks
+
+Keep local role passwords, evidence and YARA signing keys, and the quarantine key in private directories.
+Each must be a regular file with one link. On Linux, use the service account as owner and mode 0600
+or 0400. Check existing files before upgrading. Windows administrators should restrict access with NTFS ACLs.
+Preserve the original vault and evidence keys when correcting permissions.
+
+For a disposable Compose deployment only, after running `scripts/check_demo.py` and the restore drill,
+run the following from the project directory using the same Compose project name.
+
+```sh
+docker compose exec -T api python - --populate-disposable-demo < scripts/check_load.py
+```
+
+This adds 9,995 paused synthetic assets and makes 10,000 local requests across six endpoints.
+Omit the flag for a read-only repeat. The six-record ledger stays small throughout the benchmark.
+Use separate staging tests for large evidence histories, concurrent scans, failover and prolonged load.
+The benchmark uses the deployment's local admin file. It requires no external API key.

@@ -9,6 +9,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from attesta.config import settings
+from attesta.private_file import read_private
 
 
 READ = {
@@ -47,10 +48,7 @@ def admin_password() -> str:
     else:
         with os.fdopen(fd, "w") as stream:
             stream.write(secrets.token_urlsafe(24) + "\n")
-    value = path.read_text().strip()
-    if not value:
-        raise RuntimeError("Empty Attesta admin password file")
-    return value
+    return read_private(path).decode().strip()
 
 
 async def require_access(request: Request, call_next):
@@ -82,7 +80,10 @@ async def require_access(request: Request, call_next):
     username, _, password = supplied.partition(b":")
     role = next((name for name in ROLES if username == name.encode()), None)
     path = password_path(role) if role else None
-    expected = path.read_bytes().strip() if path and path.is_file() else b""
+    try:
+        expected = read_private(path).strip() if path else b""
+    except (OSError, ValueError):
+        expected = b""
     if scheme.lower() != "basic" or not expected or not secrets.compare_digest(password, expected):
         if encoded:
             failures.append(now)

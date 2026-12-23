@@ -1,6 +1,6 @@
 from collections.abc import Generator
 
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -35,7 +35,7 @@ def init_db() -> None:
         for version, step in enumerate(steps, 1):
             if version not in applied:
                 step(conn)
-                conn.exec_driver_sql(f"INSERT INTO attesta_schema VALUES ({version})")
+                conn.execute(text("INSERT INTO attesta_schema VALUES (:revision)"), {"revision": version})
 
 
 def _baseline(conn):

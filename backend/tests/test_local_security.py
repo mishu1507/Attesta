@@ -82,6 +82,7 @@ def test_roles_rechecks_and_recovery(tmp_path, monkeypatch):
     with TestClient(app) as client:
         for role in ("operator", "auditor"):
             password_path(role).write_text("local-test")
+            password_path(role).chmod(0o600)
         client.auth = ("admin", password_path("admin").read_text().strip())
         assert client.post("/api/demo/seed").is_success
         client.auth = ("auditor", "local-test")
@@ -155,3 +156,37 @@ def test_auth_throttling(monkeypatch):
             assert client.get("/api/session", auth=("admin", "bad")).status_code == 401
         assert client.get("/api/session").status_code == 429
         assert client.get("/health").is_success
+
+
+def test_unsafe_credentials_fail_closed(tmp_path, monkeypatch):
+    import os
+    from attesta.api.access import password_path
+    from attesta.private_file import read_private
+    path = tmp_path / "admin.key"
+    monkeypatch.setattr(settings, "admin_password_file", path)
+    with TestClient(app) as client:
+        auth = ("admin", path.read_text().strip())
+        assert client.get("/api/session", auth=auth).is_success
+        alias = password_path("operator")
+        os.link(path, alias)
+        assert client.get("/api/session", auth=auth).status_code == 401
+        assert client.get("/ready").status_code == 503
+        alias.unlink()
+        if os.name == "posix":
+            path.chmod(0o644)
+            assert client.get("/api/session", auth=auth).status_code == 401
+            path.chmod(0o600)
+            alias.symlink_to(path)
+            with pytest.raises(ValueError):
+                read_private(alias)
+        assert client.get("/api/session", auth=auth).is_success
+
+
+@pytest.mark.parametrize("data", [b" ", b"x" * 8193])
+def test_invalid_private_file(tmp_path, data):
+    from attesta.private_file import read_private
+    path = tmp_path / "credential"
+    path.write_bytes(data)
+    path.chmod(0o600)
+    with pytest.raises(ValueError):
+        read_private(path)
