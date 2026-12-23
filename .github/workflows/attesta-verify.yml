@@ -31,7 +31,7 @@ jobs:
           unzip -q dist/attesta-bundle.zip -d "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/attesta"
           docker compose up --build -d
-          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8080/health
+          curl --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:8080/ready
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/assets)" = 401
           test "$(docker compose exec -T api id -u)" != 0
           docker compose exec -T api attesta --no-banner doctor --json
