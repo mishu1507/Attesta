@@ -9,6 +9,16 @@ import yaml
 from attesta.config import settings
 from attesta.rules.loader import FixtureTestReport, run_rule_fixtures
 
+OS_TO_OSV_ECOSYSTEM: dict[str, str] = {
+    "ubuntu-20.04": "Ubuntu:20.04",
+    "ubuntu-22.04": "Ubuntu:22.04",
+    "ubuntu-24.04": "Ubuntu:24.04",
+    "debian-11": "Debian:11",
+    "debian-12": "Debian:12",
+    "alpine-3.19": "Alpine:v3.19",
+    "alpine-3.20": "Alpine:v3.20",
+}
+
 
 def _decrement_version(ver: str) -> str:
     """Produce a version guaranteed to sort strictly below `ver` for vulnerable fixtures."""
@@ -129,11 +139,12 @@ async def auto_generate_rules_from_osv(
     rules_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch advisories from OSV.dev for a package/OS (e.g. Ubuntu 20.04) and auto-generate tested rules."""
+    resolved_eco = OS_TO_OSV_ECOSYSTEM.get(os_id, ecosystem)
     generated: list[dict[str, Any]] = []
     async with httpx.AsyncClient(timeout=15) as client:
         resp = await client.post(
             "https://api.osv.dev/v1/query",
-            json={"package": {"name": package, "ecosystem": ecosystem}},
+            json={"package": {"name": package, "ecosystem": resolved_eco}},
         )
         resp.raise_for_status()
         vulns = resp.json().get("vulns", [])[:limit]

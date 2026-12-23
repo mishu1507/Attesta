@@ -1,0 +1,20 @@
+[Unit]
+Description=Attesta backup and recovery drill for baseline %i
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=attesta
+Group=attesta
+StateDirectory=attesta
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/attesta
+Environment=HOME=/var/lib/attesta
+EnvironmentFile=-/etc/attesta/monitor.env
+ExecStart=/opt/attesta/venv/bin/attesta --no-banner recovery schedule %i --once
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+TimeoutStartSec=2h

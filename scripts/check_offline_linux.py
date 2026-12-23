@@ -1,0 +1,111 @@
+"""Only run inside a fresh, disposable Linux image with networking disabled."""
+import json
+import os
+import selectors
+import subprocess
+import tempfile
+from pathlib import Path
+
+from attesta.db import SessionLocal
+from attesta.evidence.ledger import verify_evidence_chain
+from attesta.api.jobs import hardening_history, malware_history, recovery_history
+
+assert not any(os.getenv(k) for k in ("ATTESTA_LLM_API_KEY", "ATTESTA_NVD_API_KEY", "ATTESTA_GITHUB_TOKEN"))
+with tempfile.TemporaryDirectory() as target:
+    folder = Path(target)
+    (folder / "initial").write_text("ordinary")
+    with subprocess.Popen(["attesta", "--no-banner", "malware", "monitor", target, "--interval", "3"],
+                          stdout=subprocess.PIPE, text=True) as worker:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(worker.stdout, selectors.EVENT_READ)
+                for trigger in ("scheduled", "change", "scheduled"):
+                    assert selector.select(12), "Monitor timeout"
+                    data = json.loads(worker.stdout.readline())
+                    print(data["trigger"], data["scanned"], data["flagged"])
+                    assert data["trigger"] == trigger
+                    if data["scanned"] == 1 and trigger == "scheduled":
+                        (folder / "marker").write_text("ATTESTA-YARA-SELF-TEST-01")
+                    else:
+                        assert data["flagged"] == 1
+        finally:
+            worker.terminate()
+            worker.wait(timeout=10)
+run = subprocess.run(["attesta", "--no-banner", "hardening", "assess"], capture_output=True, text=True)
+assert run.returncode in (0, 2, 3), run.stderr
+report = json.loads(run.stdout)
+print(report["profile"], report["counts"])
+assert len(report["checks"]) == 47
+def integrity(*args):
+    result = subprocess.run(["attesta", "--no-banner", "integrity", *args],
+                            capture_output=True, text=True, check=True)
+    return json.loads(result.stdout)
+
+
+with tempfile.TemporaryDirectory() as target:
+    path = Path(target) / "config"
+    path.write_text("test data")
+    path.chmod(0o600)
+    baseline = integrity("baseline", target)["baseline_id"]
+    integrity("approve", baseline, "--yes")
+
+    def recovery(*args):
+        result = subprocess.run(["attesta", "--no-banner", "recovery", *args],
+                                capture_output=True, text=True, check=True)
+        return json.loads(result.stdout)
+
+    backup = recovery("backup", baseline, "config")["backup_id"]
+    assert recovery("verify", backup)["verified"]
+    with subprocess.Popen(["attesta", "--no-banner", "integrity", "monitor", baseline, "--interval", "120"],
+                          stdout=subprocess.PIPE, text=True) as worker:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(worker.stdout, selectors.EVENT_READ)
+
+                def receive():
+                    assert selector.select(15), "Integrity monitor timeout"
+                    data = json.loads(worker.stdout.readline())
+                    print("integrity", data["status"], data["counts"])
+                    return data
+
+                assert receive()["status"] == "unchanged"
+                path.chmod(0o644)
+                assert receive()["counts"]["permissions"] == 1
+                path.write_text("revised")
+                assert receive()["counts"]["modified"] == 1
+                path.unlink()
+                assert receive()["counts"]["deleted"] == 1
+        finally:
+            worker.terminate()
+            worker.wait(timeout=10)
+    plan = recovery("plan", backup)["plan_id"]
+    assert not path.exists()
+    assert recovery("apply", plan, "--yes")["verified"]
+    assert path.read_text() == "test data" and integrity("check", baseline)["status"] == "unchanged"
+    assert recovery("rollback", plan, "--yes")["verified"] and not path.exists()
+    path.write_text("changed")
+    plan = recovery("plan", backup)["plan_id"]
+    assert recovery("apply", plan, "--yes")["verified"]
+    assert integrity("check", baseline)["status"] == "unchanged"
+    assert recovery("rollback", plan, "--yes")["verified"] and path.read_text() == "changed"
+    print("Verified missing and modified file recovery with rollback")
+    path.write_text("test data")
+    path.chmod(0o600)
+    snap = recovery("snapshot", baseline)["snapshot_id"]
+    assert recovery("drill", snap)["verified"]
+    path.unlink()
+    batch = recovery("plan-tree", snap)["plan_id"]
+    assert recovery("apply-group", batch, "--yes")["verified"]
+    assert path.read_text() == "test data"
+    assert recovery("rollback-group", batch, "--yes")["verified"]
+    assert not path.exists()
+    status = json.loads(subprocess.check_output(["attesta", "--no-banner", "status", "--json"]))
+    assert status["drill"]["verified"] and status["ledger"]["valid"]
+    print("Verified encrypted directory backup, drill, group recovery, rollback and status")
+with SessionLocal() as db:
+    assert recovery_history(10, db)[0]["event"] == "batch_rollback_verified"
+    assert hardening_history(10, db)[0]["id"] == report["id"]
+    assert len(malware_history(20, 0, db)) >= 3
+    result = verify_evidence_chain(db)
+    print(result)
+    assert result.valid

@@ -8,6 +8,17 @@ from attesta.db import Base, engine
 
 
 def test_demo_seed_auto_rules_and_apply_e2e(tmp_path: Path, monkeypatch) -> None:
+    import socket
+
+    connect = socket.socket.connect
+
+    def reject_network(sock, address):
+        if isinstance(address, tuple) and address[0] in {"127.0.0.1", "::1"}:
+            return connect(sock, address)
+        pytest.fail("The local demo attempted a network connection")
+
+    import pytest
+    monkeypatch.setattr(socket.socket, "connect", reject_network)
     # Copy rules dir into tmp_path so auto-generated rules don't pollute workspace rules/
     rules_copy = tmp_path / "rules"
     src_rules = Path(__file__).resolve().parents[2] / "rules"
@@ -20,10 +31,12 @@ def test_demo_seed_auto_rules_and_apply_e2e(tmp_path: Path, monkeypatch) -> None
     Base.metadata.create_all(bind=engine)
 
     with TestClient(app) as client:
+        client.auth = ("admin", settings.admin_password_file.read_text().strip())
         assert client.get("/health").status_code == 200
 
         seed = client.post("/api/demo/seed")
         assert seed.status_code == 200
+        assert client.post("/api/demo/seed").status_code == 409
         data = seed.json()
         assert data["seeded"] is True
         assert data["summary"]["exposed"] == 2
@@ -55,7 +68,8 @@ def test_demo_seed_auto_rules_and_apply_e2e(tmp_path: Path, monkeypatch) -> None
             json={"confirm_downtime": False, "dry_run": True},
         )
         assert apply_res.status_code == 200
-        assert apply_res.json()["applied"] is True
+        assert apply_res.json()["applied"] is False
+        assert apply_res.json()["status"] == "preview"
         assert apply_res.json()["execution_log"][0]["is_canary"] is True
 
         # Evidence chain, OpenVEX, HTML report

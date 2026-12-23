@@ -49,6 +49,7 @@ class RuleTests(BaseModel):
 class RemediationRunbook(BaseModel):
     os_family: str = "default"
     steps: list[str] = Field(default_factory=list)
+    mitigate_steps: list[str] = Field(default_factory=list)
     rollback: list[str] = Field(default_factory=list)
     health_check: str = ""
     downtime_risk: DowntimeRisk = "none"

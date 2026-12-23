@@ -1,37 +1,83 @@
 services:
+  database-password:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ ! -s /credentials/postgres ]; then
+          umask 077
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /credentials/new
+          test "$$(wc -c < /credentials/new)" -eq 64
+          chown postgres:postgres /credentials/new
+          mv /credentials/new /credentials/postgres
+        fi
+        chown postgres:10001 /credentials/postgres
+        chmod 0640 /credentials/postgres
+        chown -R 10001:10001 /data
+        chmod 0700 /data
+    volumes:
+      - identity:/data
+      - credentials:/credentials
+
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: attesta
-      POSTGRES_PASSWORD: attesta_dev_password
+      POSTGRES_PASSWORD_FILE: /credentials/postgres
       POSTGRES_DB: attesta
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - credentials:/credentials:ro
+    depends_on:
+      database-password:
+        condition: service_completed_successfully
 
-  redis:
-    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U attesta -d attesta"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
 
   api:
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
     build:
       context: .
       dockerfile: Dockerfile.backend
     environment:
-      ATTESTA_DATABASE_URL: postgresql+psycopg2://attesta:attesta_dev_password@postgres:5432/attesta
+      ATTESTA_DATABASE_URL: postgresql+psycopg2://attesta@postgres:5432/attesta
+      ATTESTA_DATABASE_PASSWORD_FILE: /credentials/postgres
       ATTESTA_ENABLE_REMOTE_APPLY: "false"
+      ATTESTA_QUARANTINE_DIR: /data/quarantine
+      ATTESTA_EVIDENCE_KEY_PATH: /data/signing.key
+      ATTESTA_ADMIN_PASSWORD_FILE: /data/admin.key
+    volumes:
+      - identity:/data
+      - credentials:/credentials:ro
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
   frontend:
     build:
       context: .
       dockerfile: Dockerfile.frontend
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
 volumes:
+  credentials:
+  identity:
   pgdata:

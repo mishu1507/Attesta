@@ -1,0 +1,10 @@
+**/node_modules
+**/dist
+**/__pycache__
+**/*.egg-info
+**/*.key
+**/*.pem
+**/*.db
+**/.env*
+.git
+**/.attesta-quarantine/

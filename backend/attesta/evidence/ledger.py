@@ -1,3 +1,4 @@
+import os
 import base64
 import json
 from hashlib import sha256
@@ -29,7 +30,9 @@ def _load_or_create_signing_key(key_path: Path | None = None) -> Ed25519PrivateK
         format=serialization.PrivateFormat.PKCS8,
         encryption_algorithm=serialization.NoEncryption(),
     )
-    path.write_bytes(pem)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
+        stream.write(pem)
     return key
 
 
@@ -83,7 +86,11 @@ def append_evidence(
         feed_snapshot=snapshot,
         prev_hash=prev_hash,
     )
+    if last and not (key_path or settings.evidence_key_path).exists():
+        raise RuntimeError("Restore the original evidence signing key before appending")
     priv = _load_or_create_signing_key(key_path)
+    if last:
+        priv.public_key().verify(base64.b64decode(last.signature), last.record_hash.encode())
     sig_bytes = priv.sign(record_hash.encode("utf-8"))
     signature = base64.b64encode(sig_bytes).decode("ascii")
 
@@ -109,6 +116,8 @@ def verify_evidence_chain(db: Session, key_path: Path | None = None) -> Evidence
     if not records:
         return EvidenceVerifyOut(valid=True, total_records=0)
 
+    if not (key_path or settings.evidence_key_path).exists():
+        return EvidenceVerifyOut(valid=False, total_records=len(records), reason="Missing signing key")
     priv = _load_or_create_signing_key(key_path)
     pub: Ed25519PublicKey = priv.public_key()
 

@@ -62,6 +62,7 @@ class Rule(Base):
     advisory_id: Mapped[str | None] = mapped_column(ForeignKey("advisories.id"), nullable=True)
     yaml_content: Mapped[str] = mapped_column(Text)
     content_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(32), default="unreviewed")  # draft, tests_failed, unreviewed, approved, retired
     fixture_passed: Mapped[bool] = mapped_column(Boolean, default=False)
     approved: Mapped[bool] = mapped_column(Boolean, default=False)
     drafted_by_ai: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -96,12 +97,19 @@ class Asset(Base):
     host: Mapped[str | None] = mapped_column(String(255), nullable=True)
     ssh_port: Mapped[int] = mapped_column(Integer, default=22)
     ssh_user: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    ssh_key_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     repo_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     os_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     client_tag: Mapped[str] = mapped_column(String(128), default="default")
     environment: Mapped[str] = mapped_column(String(64), default="production")
     owner: Mapped[str] = mapped_column(String(128), default="ops")
     is_canary: Mapped[bool] = mapped_column(Boolean, default=False)
+    coverage_level: Mapped[str] = mapped_column(String(32), default="full")  # full, version_only, blind
+    apply_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    monitoring_paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    push_token: Mapped[str] = mapped_column(String(64), default=new_id)
+    last_facts_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    last_facts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     verdicts: Mapped[list["Verdict"]] = relationship(back_populates="asset")
@@ -112,6 +120,8 @@ class ScanRun(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
     rule_id: Mapped[str] = mapped_column(String(128), index=True)
+    requested_by: Mapped[str | None] = mapped_column(String(128))
+    failure: Mapped[str | None] = mapped_column(String(128))
     trigger: Mapped[str] = mapped_column(String(64), default="manual")  # manual, drift, verify
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -125,10 +135,13 @@ class Verdict(Base):
     __tablename__ = "verdicts"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    finding_id: Mapped[str] = mapped_column(String(160), default="", index=True)
     scan_run_id: Mapped[str] = mapped_column(ForeignKey("scan_runs.id"), index=True)
     asset_id: Mapped[str] = mapped_column(ForeignKey("assets.id"), index=True)
     rule_id: Mapped[str] = mapped_column(String(128), index=True)
     state: Mapped[str] = mapped_column(String(32), default=VerdictState.UNKNOWN.value)
+    lifecycle_state: Mapped[str] = mapped_column(String(32), default="matched")
+    unreviewed_rule: Mapped[bool] = mapped_column(Boolean, default=False)
     reasons: Mapped[list[str]] = mapped_column(JSON, default=list)
     raw_facts: Mapped[dict] = mapped_column(JSON, default=dict)
     first_exposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -166,3 +179,28 @@ class FeedSyncStatus(Base):
     records_synced: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(32), default="never")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class CompromiseSweep(Base):
+    __tablename__ = "compromise_sweeps"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    asset_id: Mapped[str] = mapped_column(ForeignKey("assets.id"), index=True)
+    rule_id: Mapped[str] = mapped_column(String(128), index=True)
+    window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    status: Mapped[str] = mapped_column(String(32), default="clean")  # clean, suspicious, error
+    findings: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    raw_artifacts: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    action: Mapped[str] = mapped_column(String(64), index=True)
+    actor: Mapped[str] = mapped_column(String(128), default="operator")
+    subject_id: Mapped[str] = mapped_column(String(160), index=True)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

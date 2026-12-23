@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Attesta backup and restore drill for baseline %i
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+Unit=attesta-backup@%i.service
+
+[Install]
+WantedBy=timers.target

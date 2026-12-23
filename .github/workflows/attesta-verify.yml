@@ -1,0 +1,49 @@
+name: Attesta Verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  attesta:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: pip check
+      - run: python -m pytest -q
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci && npm run build
+        working-directory: frontend
+      - run: python scripts/build_release.py
+      - name: Test packaged deployment
+        run: |
+          (cd dist && sha256sum -c attesta-bundle.zip.sha256)
+          unzip -q dist/attesta-bundle.zip -d "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/attesta"
+          docker compose up --build -d
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8080/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/assets)" = 401
+          test "$(docker compose exec -T api id -u)" != 0
+          docker compose exec -T api attesta --no-banner doctor --json
+          docker compose exec -T api python - < scripts/check_demo.py
+          docker run --rm --network none -i "$(docker compose images -q api)" python - < scripts/check_offline_linux.py
+          docker compose down
+      - name: Test Attesta YAML rules
+        run: |
+          attesta --no-banner rule test rules/nginx-mp4-rce.yaml
+          attesta --no-banner rule test rules/laravel-livewire-rce.yaml
+      - name: Scan repository dependencies
+        run: |
+          if [ -f composer.lock ]; then
+            attesta --no-banner scan rules/laravel-livewire-rce.yaml --repo .
+          fi

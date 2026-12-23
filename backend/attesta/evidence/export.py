@@ -26,7 +26,8 @@ def build_openvex_document(
     now = datetime.now(timezone.utc).isoformat()
     statements = []
     for v in verdicts:
-        status, justification = _STATE_TO_OPENVEX.get(v["state"], ("under_investigation", None))
+        effective_state = VerdictState.UNKNOWN.value if v.get("unreviewed_rule") else v["state"]
+        status, justification = _STATE_TO_OPENVEX.get(effective_state, ("under_investigation", None))
         stmt: dict[str, Any] = {
             "vulnerability": {"name": advisory_id},
             "products": [{"@id": f"pkg:attesta/{v['asset_name']}"}],
@@ -48,6 +49,67 @@ def build_openvex_document(
     }
 
 
+def build_csaf_document(
+    *,
+    advisory_id: str,
+    author: str,
+    verdicts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Generate a CSAF 2.0 VEX document from verified host/repo verdicts."""
+    now = datetime.now(timezone.utc).isoformat()
+    product_tree = {
+        "branches": [
+            {
+                "category": "vendor",
+                "name": author,
+                "branches": [
+                    {
+                        "category": "product_name",
+                        "name": v["asset_name"],
+                        "product": {"name": v["asset_name"], "product_id": f"attesta-{v['asset_name']}"},
+                    }
+                    for v in verdicts
+                ],
+            }
+        ]
+    }
+    product_status: dict[str, list[str]] = {
+        "known_affected": [],
+        "fixed": [],
+        "known_not_affected": [],
+        "under_investigation": [],
+    }
+    for v in verdicts:
+        pid = f"attesta-{v['asset_name']}"
+        st = VerdictState.UNKNOWN.value if v.get("unreviewed_rule") else v["state"]
+        if st == VerdictState.EXPOSED.value:
+            product_status["known_affected"].append(pid)
+        elif st in {VerdictState.PATCHED.value, VerdictState.BACKPORT_PATCHED.value}:
+            product_status["fixed"].append(pid)
+        elif st in {VerdictState.MITIGATED_BY_CONFIG.value, VerdictState.NOT_APPLICABLE.value}:
+            product_status["known_not_affected"].append(pid)
+        else:
+            product_status["under_investigation"].append(pid)
+
+    return {
+        "document": {
+            "category": "csaf_vex",
+            "csaf_version": "2.0",
+            "title": f"Attesta CSAF VEX for {advisory_id}",
+            "publisher": {"category": "vendor", "name": author, "namespace": "https://attesta.local"},
+            "tracking": {
+                "id": f"ATTESTA-{advisory_id}",
+                "status": "final",
+                "version": "1",
+                "initial_release_date": now,
+                "current_release_date": now,
+            },
+        },
+        "product_tree": product_tree,
+        "vulnerabilities": [{"cve": advisory_id, "product_status": product_status}],
+    }
+
+
 _REPORT_TEMPLATE = Template(
     """<!DOCTYPE html>
 <html lang="en">
@@ -57,7 +119,11 @@ _REPORT_TEMPLATE = Template(
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; margin: 32px; color: #111827; }
   h1 { font-size: 22px; margin-bottom: 4px; }
-  .meta { color: #4b5563; font-size: 13px; margin-bottom: 20px; }
+  .meta { color: #4b5563; font-size: 13px; margin-bottom: 18px; }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0 22px; }
+  .kpi { border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px; background: #f9fafb; }
+  .kpi-label { font-size: 11px; text-transform: uppercase; color: #6b7280; }
+  .kpi-val { font-size: 20px; font-weight: 700; margin-top: 4px; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; }
   .exposed { background: #fee2e2; color: #991b1b; }
   .patched, .backport_patched, .mitigated_by_config { background: #dcfce7; color: #166534; }
@@ -67,6 +133,7 @@ _REPORT_TEMPLATE = Template(
   th, td { border: 1px solid #e5e7eb; padding: 8px 10px; text-align: left; vertical-align: top; }
   th { background: #f9fafb; }
   .footer { margin-top: 24px; font-size: 12px; color: #6b7280; border-top: 1px solid #e5e7eb; padding-top: 12px; }
+  code { background: #f3f4f6; padding: 2px 5px; border-radius: 4px; }
 </style>
 </head>
 <body>
@@ -75,6 +142,12 @@ _REPORT_TEMPLATE = Template(
     Client: <strong>{{ client_tag }}</strong> |
     Generated: {{ generated_at }} |
     Ledger Integrity: <strong>{{ "VERIFIED" if chain_valid else "INVALID" }}</strong>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><div class="kpi-label">Total Assets</div><div class="kpi-val">{{ verdicts | length }}</div></div>
+    <div class="kpi"><div class="kpi-label">Verified Closed</div><div class="kpi-val" style="color:#166534;">{{ closed_count }}</div></div>
+    <div class="kpi"><div class="kpi-label">Exposed</div><div class="kpi-val" style="color:#991b1b;">{{ exposed_count }}</div></div>
+    <div class="kpi"><div class="kpi-label">Unknown (Never Safe)</div><div class="kpi-val" style="color:#92400e;">{{ unknown_count }}</div></div>
   </div>
   <p><strong>Question:</strong> Were we affected by {{ advisory_id }}, and is it closed on every host?</p>
   <table>
@@ -98,7 +171,8 @@ _REPORT_TEMPLATE = Template(
     </tbody>
   </table>
   <div class="footer">
-    Signed by Attesta Ed25519 Evidence Ledger. Note: Technical verification evidence, not legal proof.
+    Signed by Attesta Ed25519 Evidence Ledger. Verify chain anytime via <code>GET /api/evidence/verify</code>.
+    Note: Technical verification evidence, not legal proof.
   </div>
 </body>
 </html>"""
@@ -112,12 +186,20 @@ def render_client_one_pager_html(
     verdicts: list[dict[str, Any]],
     chain_valid: bool,
 ) -> str:
+    closed_count = sum(
+        1 for v in verdicts if v.get("state") in {"patched", "backport_patched", "mitigated_by_config"}
+    )
+    exposed_count = sum(1 for v in verdicts if v.get("state") == "exposed")
+    unknown_count = sum(1 for v in verdicts if v.get("state") == "unknown")
     return _REPORT_TEMPLATE.render(
         advisory_id=advisory_id,
         client_tag=client_tag,
         generated_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         verdicts=verdicts,
         chain_valid=chain_valid,
+        closed_count=closed_count,
+        exposed_count=exposed_count,
+        unknown_count=unknown_count,
     )
 
 

@@ -16,11 +16,14 @@ dependencies = [
     "sqlalchemy>=2.0.35",
     "psycopg2-binary>=2.9.9",
     "pyyaml>=6.0.2",
+    "watchdog>=6,<7",
+    "yara-python>=4.5.4,<5",
     "asyncssh>=2.18.0",
     "httpx>=0.27.2",
     "cryptography>=43.0.0",
     "typer>=0.13.0",
     "rich>=13.9.0",
+    "prompt-toolkit>=3.0.48,<4",
     "jinja2>=3.1.4",
 ]
 
@@ -41,4 +44,9 @@ where = ["backend"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["backend/tests"]
+
+[tool.setuptools.data-files]
+"share/attesta/rules" = ["rules/*.yaml"]
+"share/attesta/rules/fixtures" = ["rules/fixtures/*.yaml"]

@@ -33,8 +33,10 @@ def generate_runbook(rule: RuleDefinition, exposed_assets: list[Asset]) -> dict[
                 "is_canary": asset.is_canary,
                 "os_id": os_key,
                 "steps": rb.steps if rb else ["Upgrade package to fixed version"],
+                "mitigate_steps": (rb.mitigate_steps if rb and rb.mitigate_steps else (rb.steps if rb else [])),
                 "rollback": rb.rollback if rb else ["Revert package version"],
                 "health_check": rb.health_check if rb else "Verify service health",
+                "preflight_backup_cmd": f"tar -czf /tmp/attesta-backup-{rule.applies_to.package}.tgz /etc/{rule.applies_to.package} 2>/dev/null || true",
                 "downtime_risk": risk,
                 "downtime_warning": rb.downtime_warning if rb else "Service restart may cause brief downtime.",
                 "zero_downtime_alternative": rb.zero_downtime_alternative if rb else None,
@@ -57,17 +59,19 @@ async def apply_runbook_canary_first(
     rule: RuleDefinition,
     exposed_assets: list[Asset],
     *,
+    mode: str = "patch",
     confirm_downtime: bool = False,
     dry_run: bool = True,
 ) -> dict[str, Any]:
-    """Apply remediation canary-first with downtime gate and automatic abort on canary failure."""
+    """Apply remediation (patch or mitigate) canary-first with downtime gate."""
     runbook = generate_runbook(rule, exposed_assets)
-    if runbook["highest_downtime_risk"] != "none" and not confirm_downtime:
+    effective_risk = "none" if mode == "mitigate" else runbook["highest_downtime_risk"]
+    if effective_risk != "none" and not confirm_downtime:
         return {
             "applied": False,
             "requires_downtime_confirmation": True,
-            "highest_downtime_risk": runbook["highest_downtime_risk"],
-            "message": "Downtime risk detected. Re-submit with confirm_downtime=true or use the zero-downtime alternative.",
+            "highest_downtime_risk": effective_risk,
+            "message": "Downtime risk detected. Re-submit with confirm_downtime=true or switch to mode='mitigate'.",
             "runbook": runbook,
         }
 
@@ -85,10 +89,13 @@ async def apply_runbook_canary_first(
     for asset in ordered:
         os_key = asset.os_id or "default"
         rb = _pick_runbook(rule, os_key)
-        steps = rb.steps if rb else []
+        steps = (rb.mitigate_steps or rb.steps) if (rb and mode == "mitigate") else (rb.steps if rb else [])
         health_cmd = rb.health_check if rb else "true"
 
-        if dry_run or not (asset.host and asset.ssh_user):
+        if not dry_run and (not steps or not asset.host or not asset.ssh_user):
+            execution_log.append({"asset_name": asset.name, "status": "blocked_missing_target_or_steps"})
+            break
+        if dry_run:
             execution_log.append(
                 {
                     "asset_name": asset.name,
@@ -106,7 +113,6 @@ async def apply_runbook_canary_first(
                 asset.host,
                 port=asset.ssh_port,
                 username=asset.ssh_user,
-                known_hosts=None,
                 connect_timeout=settings.ssh_timeout_seconds,
             ) as conn:
                 for cmd in steps:
@@ -130,7 +136,9 @@ async def apply_runbook_canary_first(
             # Canary-first safety: abort remaining hosts immediately on failure
             break
 
-    return {"applied": True, "dry_run": dry_run, "execution_log": execution_log}
+    applied = bool(execution_log) and all(e["status"] == "applied_ok" for e in execution_log)
+    return {"applied": applied, "dry_run": dry_run, "execution_log": execution_log,
+            "status": "preview" if dry_run else ("applied" if applied else "incomplete")}
 
 
 def summarize_verdicts(verdicts: list[dict[str, Any]]) -> dict[str, int]:

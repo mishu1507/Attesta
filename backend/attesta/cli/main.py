@@ -8,15 +8,37 @@ import yaml
 from rich.console import Console
 from rich.table import Table
 
+from attesta.malware.commands import app as malware_app
+from attesta.recovery_sets import app as recovery_app
+from attesta.integrity import app as integrity_app
+from attesta.hardening import app as hardening_app
+from attesta.cli.banner import banner_enabled, print_banner
 from attesta.collector.repo import collect_repo_facts
 from attesta.collector.ssh import collect_host_facts_ssh
 from attesta.rules.loader import load_rule_file, run_rule_fixtures
 from attesta.verdicts.engine import evaluate_verdict
 
-app = typer.Typer(name="attesta", help="Attesta — Prove vulnerabilities are closed on every host.")
+app = typer.Typer(name="attesta", help="Attesta: prove vulnerabilities are closed on every host.")
 rule_app = typer.Typer(help="Test and inspect YAML exposure rules.")
 app.add_typer(rule_app, name="rule")
+app.add_typer(malware_app, name="malware")
+app.add_typer(hardening_app, name="hardening")
+app.add_typer(integrity_app, name="integrity")
+app.add_typer(recovery_app, name="recovery")
 console = Console()
+
+
+@app.callback(invoke_without_command=True)
+def main(
+    ctx: typer.Context,
+    no_banner: bool = typer.Option(False, "--no-banner", help="Hide the startup banner."),
+    banner: bool = typer.Option(False, "--banner", help="Show the banner even when not on a terminal."),
+) -> None:
+    """Attesta: prove vulnerabilities are closed on every host."""
+    if banner_enabled(force=banner, quiet=no_banner):
+        print_banner()
+    if ctx.invoked_subcommand is None:
+        console.print(ctx.get_help())
 
 
 @rule_app.command("test")
@@ -64,6 +86,178 @@ def scan(
 def ui(host: str = "127.0.0.1", port: int = 8000) -> None:
     """Start the Attesta API & local web server."""
     uvicorn.run("attesta.api.app:app", host=host, port=port, reload=False)
+
+
+@app.command("demo")
+def demo(host: str = "127.0.0.1", port: int = 8000) -> None:
+    """Seed the 5-host demo scenario and launch Attesta immediately."""
+    from attesta.api.app import seed_demo
+    from fastapi import HTTPException
+    from attesta.db import SessionLocal, init_db
+
+    init_db()
+    with SessionLocal() as db:
+        try:
+            res = seed_demo(db)
+        except HTTPException as error:
+            typer.echo(error.detail, err=True)
+            raise typer.Exit(1) from error
+    console.print(f"[green]Demo seeded:[/green] {res['summary']}")
+    console.print(f"Open Swagger UI at http://{host}:{port}/docs")
+    uvicorn.run("attesta.api.app:app", host=host, port=port, reload=False)
+
+
+@app.command("local-role")
+def local_role(role: str, disable: bool = False) -> None:
+    """Create or rotate a local role password. Read it privately from the indicated file."""
+    import os
+    import secrets
+    from attesta.api.access import ROLES, password_path
+
+    if role not in ROLES or (disable and role == "admin"):
+        raise typer.BadParameter("Choose operator or auditor, or rotate admin without --disable")
+    path = password_path(role)
+    if disable:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + "." + secrets.token_hex(8) + ".key")
+    with os.fdopen(os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
+        stream.write(secrets.token_urlsafe(24) + "\n")
+    temp.replace(path)
+    console.print(str(path.resolve()), markup=False)
+
+
+@app.command("status")
+def local_status(as_json: bool = typer.Option(False, "--json")):
+    """Summarize local assessments and verify the evidence ledger."""
+    from attesta.overview import overview
+    from attesta.malware.commands import session, output
+    with session() as db:
+        data = overview(db)
+    if as_json:
+        output(data)
+    else:
+        table = Table(title="Attesta | Local overview")
+        table.add_column("Area")
+        table.add_column("Latest result")
+        table.add_row("Assets", f"{data['assets']} registered, {data['unassessed']} without verdicts")
+        table.add_row("Asset/rule pairs", ", ".join(f"{n} {k}" for k, n in data["verdicts"].items()) or "No verdicts")
+        table.add_row("Active jobs", str(data["jobs"]))
+        for key in ("malware", "integrity", "hardening", "drill"):
+            item = data[key]
+            details = "No record" if not item else ", ".join(
+                f"{k}={v}" for k, v in item.items() if k != "id" and v is not None)
+            table.add_row(key.title(), details)
+        ledger = data["ledger"]
+        label = "empty" if not ledger["records"] else ("verified" if ledger["valid"] else "INVALID")
+        table.add_row("Ledger", f"{label} ({ledger['records']} records)")
+        console.print(table)
+    if not data["ledger"]["valid"]:
+        raise typer.Exit(1)
+
+
+@app.command("init")
+def initialize():
+    """Initialize local storage and install missing starter rules without overwriting files."""
+    import sys
+    from attesta.config import settings
+    from attesta.api.access import admin_password
+    from attesta.db import init_db
+    from attesta.malware.vault import private_write
+
+    source = Path(sys.prefix) / "share" / "attesta" / "rules"
+    if not source.is_dir():
+        source = Path(__file__).resolve().parents[3] / "rules"
+    target = settings.rules_dir
+    if source.is_dir() and source.resolve() != target.resolve():
+        for file in [*source.glob("*.yaml"), *(source / "fixtures").glob("*.yaml")]:
+            destination = target / file.relative_to(source)
+            if not destination.exists():
+                destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                private_write(destination, file.read_bytes())
+    init_db()
+    admin_password()
+    typer.echo(f"Local admin password file: {settings.admin_password_file.resolve()}")
+    doctor(False)
+
+
+@app.command("doctor")
+def doctor(as_json: bool = typer.Option(False, "--json")):
+    """Check local storage, rules, YARA and the signed ledger without online services."""
+    from attesta.diagnostics import diagnostics
+    data = diagnostics()
+    if as_json:
+        typer.echo(json.dumps(data))
+    else:
+        for name, result in data["checks"].items():
+            typer.echo(f"{name:18} {result}")
+        typer.echo("Ready" if data["ready"] else "Review failed checks before use")
+    if not data["ready"]:
+        raise typer.Exit(1)
+
+
+@app.command("report")
+def report_command(search: str = "", state: str = "", severity: str = "", history: bool = False,
+                   fmt: str = typer.Option("json", "--format"), destination: Path | None = typer.Option(None, "--output")):
+    """Export filtered findings to JSON, CSV or printable HTML. Never overwrite files."""
+    from attesta.reports import report, render, EXPORT_LIMIT
+    from attesta.malware.commands import session
+    from attesta.malware.vault import private_write
+    with session() as db:
+        data = report(db, search=search, state=state, severity=severity, history=history, limit=EXPORT_LIMIT)
+        body = render(data, fmt)
+        if destination:
+            private_write(destination, body.encode("utf8"))
+            typer.echo(f"Saved {data['total']} findings to {destination}")
+        else:
+            typer.echo(body)
+
+
+@app.command("console")
+def interactive():
+    """Explore local results with Tab completion. No shell commands or remote actions."""
+    import sys
+    from attesta.malware.commands import session
+    from attesta.reports import report
+    choices = ["status", "doctor", "findings", "exposed", "unknown", "help", "exit"]
+    prompt = None
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.completion import WordCompleter
+        from prompt_toolkit.history import FileHistory
+        class SafeHistory(FileHistory):
+            def store_string(self, string):
+                if string in choices:
+                    super().store_string(string)
+        directory = Path.home() / ".attesta"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        prompt = PromptSession(completer=WordCompleter(choices),
+                               history=SafeHistory(str(directory / "console.history")))
+    typer.echo("Attesta | Local console   " + " · ".join(choices))
+    while True:
+        try:
+            cmd = (prompt.prompt("attesta> ") if prompt else input("attesta> ")).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return
+        if cmd in {"exit", "quit"}:
+            return
+        try:
+            if cmd == "status":
+                local_status(False)
+            elif cmd == "doctor":
+                doctor(False)
+            elif cmd in {"findings", "exposed", "unknown"}:
+                with session() as db:
+                    data = report(db, state="" if cmd == "findings" else cmd)
+                typer.echo(f"Showing {len(data['rows'])} of {data['total']} latest observations")
+                for row in data["rows"]:
+                    typer.echo("  ".join(ascii(row[k]) for k in ("asset", "rule_id", "state", "severity")))
+            else:
+                typer.echo("Commands: " + ", ".join(choices))
+                typer.echo("For an export, exit and run attesta report --help")
+        except typer.Exit:
+            typer.echo("Check failed. Run doctor for local diagnostics.")
 
 
 if __name__ == "__main__":
