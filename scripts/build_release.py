@@ -24,6 +24,8 @@ INCLUDE_FILES = [
     "docs/dashboard.png",
     "docs/hardening.png",
     "docs/protection.png",
+    "docs/fleet.png",
+    "docs/fleet.md",
     "docs/operations.md",
     "docs/manual.md",
     "docker-compose.yml",

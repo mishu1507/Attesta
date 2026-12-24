@@ -92,6 +92,8 @@ def test_roles_rechecks_and_recovery(tmp_path, monkeypatch):
         assert client.post("/api/demo/seed").is_success
         client.auth = ("auditor", "local-test")
         assert client.get("/api/session").json()["role"] == "auditor"
+        assert client.get("/api/fleet").json() == {"servers": []}
+        assert client.post("/api/fleet", json={}).status_code == 403
         report = client.get("/api/overview").json()
         assert report["assets"] == 5 and report["unassessed"] == 0
         assert report["verdicts"]["exposed"] == 2 and report["ledger"]["valid"]

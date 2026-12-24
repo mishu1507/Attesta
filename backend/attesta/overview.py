@@ -66,10 +66,11 @@ def overview(db):
                          .order_by(EvidenceRecord.sequence.desc()).limit(12)).all() if chain.valid else []
     protection = None
     if chain.valid:
-        from attesta.protection import summarize
+        from attesta.protection import summarize, worker_status
         week = summarize(db, 7, chain.total_records)
-        if week["cycles"]:
-            protection = dict(week=week, day=summarize(db, 1, chain.total_records))
+        worker = worker_status(db, chain.total_records)
+        if week["cycles"] or worker:
+            protection = dict(week=week, day=summarize(db, 1, chain.total_records), worker=worker)
     return dict(assets=assets, unassessed=assets - assessed, verdicts=counts, jobs=running,
                 protection=protection,
                 activity=events, posture=posture(history),

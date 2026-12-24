@@ -38,6 +38,7 @@ Run `python3 scripts/start.py uninstall --demo` to remove the demo containers an
 | Install locally without Docker, repair or upgrade | [Installation and operations](docs/operations.md) |
 | Check files with YARA and local SHA-256 lists or review quarantine | [Local malware assessment](docs/manual.md#local-yara-assessment) |
 | Schedule offline checks, service monitoring and backup drills | [Continuous protection](docs/manual.md#continuous-protection) |
+| Enroll servers, verify signed summaries and check group coverage | [Fleet setup](docs/fleet.md) |
 | Rehearse a restore and review the plan | [Guided recovery](docs/manual.md#guided-recovery) |
 | Review 59 Linux checks and compare recent assessments | [Hardening dashboard](docs/manual.md#linux-hardening-assessments) |
 | Track file changes and rehearse a restore | [Integrity and recovery](docs/manual.md#file-integrity-and-local-recovery) |
@@ -47,6 +48,14 @@ Run `python3 scripts/start.py uninstall --demo` to remove the demo containers an
 The starter advisory rules cover a small set of nginx and Laravel Livewire scenarios. Review each rule and its platform requirements before relying on a finding. A valid signature verifies the record against the local identity. It cannot establish that the source observation was complete.
 
 The Docker stack sees its own filesystem. Use the local CLI on a machine you administer for host file checks. Keep the dashboard on loopback. Optional feeds and external integrations may need internet access or their own credentials.
+
+## Multi-server reporting
+
+The Fleet view groups signed protection reports by environment and team. Transfer reports
+offline or use a dedicated mutual-TLS listener. The hub cannot issue commands through this channel.
+[Set up a reporting hub](docs/fleet.md) with a separate signing identity for each machine.
+
+![Fleet dashboard with synthetic server reports](docs/fleet.png)
 
 ## Project
 

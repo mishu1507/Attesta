@@ -5,7 +5,7 @@ type Cycle = {
   quiet:boolean; notify:boolean; interval:number; recurring:boolean;
 };
 type Period = {cycles:number; attention:number; incomplete:number; notifications:number; latest:Cycle|null};
-export type ProtectionReport = {day:Period; week:Period};
+export type ProtectionReport = {day:Period; week:Period; worker?:{completed:string;overdue:boolean}|null};
 
 export default function Protection({report,live,enableLive}:{
   report:ProtectionReport|null; live:boolean; enableLive:()=>void
@@ -15,7 +15,6 @@ export default function Protection({report,live,enableLive}:{
   const [message,setMessage] = useState("");
   const latest = report?.week.latest;
   const summary = report?.[period];
-  const overdue = latest?.recurring && Date.now()-Date.parse(latest.completed) > latest.interval*2000+300000;
   useEffect(()=>{
     if (!enabled || !live || !latest?.notify || !("Notification" in window) || Notification.permission!=="granted") return;
     if (Date.now()-Date.parse(latest.completed)>120000 || localStorage.getItem("attesta_alert")===latest.id) return;
@@ -46,9 +45,10 @@ export default function Protection({report,live,enableLive}:{
       <button onClick={toggle} aria-pressed={enabled}>{enabled?"Disable":"Enable"} desktop alerts</button>
     </div>
     {message && <p role="status">{message}</p>}
+    {report?.worker?.overdue && <p role="alert"><b>Recurring check overdue</b> · Last scheduled result {new Date(report.worker.completed).toLocaleString()}. Check the worker service.</p>}
     {enabled && <p>{live?"Notifications use this visible dashboard’s refresh cycle.":"Alerts paused. Turn on refresh to resume."}</p>}
     {latest && summary ? <>
-      <p><b>{overdue?"Check overdue":latest.recurring?"Last scheduled cycle":"One-time check"}</b> · {new Date(latest.completed).toLocaleString()}
+      <p><b>{latest.recurring?"Last scheduled cycle":"One-time check"}</b> · {new Date(latest.completed).toLocaleString()}
         {latest.quiet && " · Quiet window at last check"}</p>
       <div className="ov-key">{Object.entries(latest.checks).map(([name,value])=>
         <span key={name}><i style={{background:value==="ok"?"var(--ok)":"var(--warn)"}}/>{name} <b>{value}</b></span>)}</div>

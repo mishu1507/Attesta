@@ -13,6 +13,7 @@ from attesta.recovery_sets import app as recovery_app
 from attesta.integrity import app as integrity_app
 from attesta.hardening import app as hardening_app
 from attesta.protection import app as protection_app
+from attesta.fleet import app as fleet_app
 from attesta.cli.banner import banner_enabled, print_banner
 from attesta.collector.repo import collect_repo_facts
 from attesta.collector.ssh import collect_host_facts_ssh
@@ -25,6 +26,7 @@ app.add_typer(rule_app, name="rule")
 app.add_typer(malware_app, name="malware")
 app.add_typer(hardening_app, name="hardening")
 app.add_typer(protection_app, name="protect")
+app.add_typer(fleet_app, name="fleet")
 app.add_typer(integrity_app, name="integrity")
 app.add_typer(recovery_app, name="recovery")
 console = Console()

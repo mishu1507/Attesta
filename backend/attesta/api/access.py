@@ -13,6 +13,7 @@ from attesta.private_file import read_private
 
 
 READ = {
+    "/api/fleet",
     "/api/malware/quarantine",
     "/api/reports/findings", "/api/overview", "/api/recovery/history", "/api/integrity/history", "/api/hardening/history", "/api/malware/history", "/api/session", "/api/findings", "/api/scans/history", "/api/evidence/verify",
     "/api/verdicts", "/api/drift/alerts", "/api/advisories",

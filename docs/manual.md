@@ -232,6 +232,8 @@ attesta --no-banner protect run /srv/site --once
 attesta --no-banner protect run /srv/site --baseline BASELINE_ID --snapshot SNAPSHOT_ID --hardening --service nginx --interval 3600 --budget 300 --quiet-utc 22-6
 attesta --no-banner protect summary --days 1
 attesta --no-banner protect summary --days 7
+attesta --no-banner protect summary --archived
+attesta --no-banner protect status
 ```
 
 Replace IDs with approved records. Omit optional checks that do not apply. The worker scans the
@@ -261,8 +263,16 @@ new alert decisions, not delivery receipts. Check the service logs if no cycle c
 In **Overview**, select **24 hours** or **7 days**. Desktop alerts require browser permission,
 a secure context or localhost, and the visible overview with refresh enabled. Preferences stay
 in the browser. The newest cycle must be less than two minutes old for a desktop notification.
-An overdue indication is based on the last recurring cycle and the browser clock. It does not
-replace a service supervisor. Older cycles remain in the ledger.
+The host marks a recurring worker overdue after two configured intervals plus five minutes.
+One-time checks cannot clear a missed recurring heartbeat. The status command returns 3
+when no recurring cycle exists or the last recurring check is overdue. Use the same state
+directory as the worker. A heartbeat does not replace a service supervisor.
+
+The first cycle after a UTC day or Monday-based week boundary archives a signed summary
+for the preceding period if it contained cycles. The archive command returns up to 60
+recent daily and weekly summaries. It does not reconstruct periods missed during extended
+downtime. Rolling summaries are still available at any time. See [Fleet setup](fleet.md)
+to share only a signed cycle summary with your reporting hub.
 
 ![Local protection status with a synthetic finding](protection.png)
 

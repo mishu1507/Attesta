@@ -19,8 +19,8 @@ def main():
         env.update(HOME=work, USERPROFILE=work)
         cli = [sys.executable, "-m", "attesta.cli.main", "--no-banner"]
 
-        def run(*args, expected=0):
-            task = subprocess.run([*cli, *args], cwd=work, env=env, timeout=60,
+        def run(*args, expected=0, directory=work):
+            task = subprocess.run([*cli, *args], cwd=directory, env=env, timeout=60,
                                   stdout=subprocess.PIPE, text=True)
             if task.returncode != expected:
                 raise RuntimeError(f"{args} returned {task.returncode}")
@@ -32,6 +32,25 @@ def main():
         assert json.loads(run("check", "--json"))["ready"]
         run("demo", "--once")
         run("demo", "--once", expected=1)
+        node = Path(work) / "separate-host"
+        files = node / "inputs"
+        files.mkdir(parents=True)
+        (files / "sample").write_text("ordinary")
+        report = str(node / "report.json")
+        run("protect", "run", str(files), "--once", directory=node)
+        public = json.loads(run("fleet", "identity", directory=node))["public"]
+        run("fleet", "export", "test-node", report, directory=node)
+        run("fleet", "enroll", "test-node", public, "--group", "test")
+        run("fleet", "policy", "test", "--require", "backup")
+        policy = str(node / "policy.json")
+        hub_key = json.loads(run("fleet", "identity"))["public"]
+        run("fleet", "export-policy", "test", policy)
+        verified = json.loads(run("fleet", "verify-policy", policy, hub_key, "test", directory=node))
+        assert "backup" in verified["required"]
+        run("fleet", "import", report)
+        run("fleet", "import", report, expected=1)
+        assert json.loads(run("fleet", "status"))[0]["missing"] == ["backup"]
+        run("fleet", "revoke", "test-node")
         baseline = json.loads(run("status", "--json"))
         assert baseline["assets"] == 5 and baseline["ledger"]["valid"]
         with socket.socket() as sock:
@@ -57,6 +76,8 @@ def main():
                 for path in assets:
                     assert client.get(path, auth=auth).raise_for_status().content
                 assert client.get("/api/overview", auth=auth).json() == baseline
+                assert client.get("/api/fleet").status_code == 401
+                assert client.get("/api/fleet", auth=auth).json()["servers"][0]["status"] == "revoked"
                 print("Verified local dashboard, authentication and five synthetic hosts")
         finally:
             if server.poll() is None:

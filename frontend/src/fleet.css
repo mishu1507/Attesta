@@ -1,0 +1,16 @@
+.fleet-counts,.fleet-checks {display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin:18px 0}
+.fleet-counts button {text-align:left;padding:14px 10px}
+.fleet-counts button[aria-pressed=true] {outline:2px solid var(--accent);background:var(--input-bg)}
+.fleet-counts b {display:block;font-size:26px;margin-top:8px}
+.fleet-state {font-weight:600;font-size:13px}
+.fleet-state:before {content:"";display:inline-block;width:9px;height:9px;margin-right:6px;border-radius:50%;background:var(--muted)}
+.fleet-state.current:before {background:var(--ok)}
+.fleet-state.overdue:before,.fleet-state.review:before {background:var(--danger)}
+.fleet-state.incomplete:before {background:var(--warn)}
+.fleet-node {border-top:1px solid var(--raised);margin-top:10px}
+.fleet-node summary {cursor:pointer;padding:15px 0 7px}
+.fleet-grid {display:inline-grid;vertical-align:middle;width:calc(100% - 24px);grid-template-columns:1fr 1.3fr .9fr 1.35fr;gap:14px;align-items:center}
+.fleet-details {padding:8px 18px;background:var(--bg);border-radius:10px;margin-top:12px}
+.fleet-checks div {border-radius:8px;background:var(--surface);padding:10px}
+.fleet-checks strong {display:block;margin-top:6px}
+@media(max-width:1050px){.fleet-grid{grid-template-columns:1fr 1fr;gap:10px}.fleet-details{padding:8px}}

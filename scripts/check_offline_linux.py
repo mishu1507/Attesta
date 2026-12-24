@@ -138,6 +138,8 @@ with tempfile.TemporaryDirectory() as target:
                 worker.terminate()
                 worker.wait(timeout=10)
     print("Verified recurring protection restart and deduplication")
+    worker = json.loads(subprocess.check_output(["attesta", "--no-banner", "protect", "status"]))
+    assert worker["worker"]["overdue"] is False
 with SessionLocal() as db:
     assert recovery_history(10, db)[0]["event"] == "batch_rollback_verified"
     assert hardening_history(10, db)[0]["id"] == report["id"]

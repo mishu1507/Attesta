@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added recurring worker status and signed daily and weekly protection summaries.
+- Added server enrollment, revocation, signed group policies, offline reports and an optional mutual-TLS listener.
+- Added the Fleet dashboard with history, freshness checks, environment filters and JSON export.
+
 - Added recurring local protection cycles, maintenance windows, persistent alert deduplication, desktop notification preferences and rolling summaries.
 - Added guided recovery, expiring false-positive reviews, scan budgets and an offline YARA catalogue with two additional heuristics.
 

@@ -39,12 +39,14 @@ def fingerprint(data):
     return scanner.digest(json.dumps(data, sort_keys=True, default=str).encode())
 
 
-def summarize(db, days, head=None):
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+def summarize(db, days, head=None, *, end=None):
+    cutoff = (end or datetime.now(timezone.utc)) - timedelta(days=days)
     statement = select(EvidenceRecord).where(EvidenceRecord.event_type == EVENT,
                                              EvidenceRecord.created_at >= cutoff)
     if head is not None:
         statement = statement.where(EvidenceRecord.sequence <= head)
+    if end is not None:
+        statement = statement.where(EvidenceRecord.created_at < end)
     rows = db.scalars(statement.order_by(EvidenceRecord.sequence.desc()).execution_options(yield_per=100))
     result = dict(days=days, cycles=0, notifications=0, attention=0, incomplete=0, latest=None)
     for row in rows:
@@ -57,11 +59,56 @@ def summarize(db, days, head=None):
     return result
 
 
+def archive_periods(db, now):
+    """Finalize the previous UTC day and Monday-based week when a worker checks in."""
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    for days, end in [(1, today), (7, today - timedelta(days=today.weekday()))]:
+        identifier = f"{days}d-{end.date()}"
+        if db.scalar(select(EvidenceRecord.id).where(EvidenceRecord.event_type == "protection_digest",
+                                                    EvidenceRecord.subject_id == identifier)):
+            continue
+        data = summarize(db, days, end=end)
+        if data["cycles"]:
+            data.pop("latest")
+            data["end_utc"] = end.isoformat()
+            append_evidence(db, event_type="protection_digest", subject_id=identifier, payload=data)
+
+
+def worker_status(db, head, now=None):
+    now = now or datetime.now(timezone.utc)
+    rows = db.scalars(select(EvidenceRecord).where(EvidenceRecord.event_type == EVENT,
+                      EvidenceRecord.sequence <= head).order_by(EvidenceRecord.sequence.desc())
+                      .execution_options(yield_per=100))
+    for row in rows:
+        item = row.payload
+        if item.get("recurring"):
+            due = datetime.fromisoformat(item["completed"]) + timedelta(seconds=item["interval"]*2+300)
+            return dict(completed=item["completed"], due=due.isoformat(), overdue=now >= due)
+    return None
+
+
+@app.command("status")
+def status():
+    """Check for a missed recurring cycle. Exit 3 if no worker has checked in or it is late."""
+    with session() as db:
+        validate_ledger(db)
+        head = db.scalar(select(EvidenceRecord.sequence).order_by(EvidenceRecord.sequence.desc()).limit(1))
+        worker = worker_status(db, head or 0)
+        output({"worker": worker})
+        if not worker or worker["overdue"]:
+            raise typer.Exit(3)
+
+
 @app.command("summary")
-def summary(days: int = typer.Option(1, min=1, max=7)):
+def summary(days: int = typer.Option(1, min=1, max=7), archived: bool = typer.Option(False, "--archived")):
     """Summarize the last one to seven days, including quiet periods."""
     with session() as db:
         validate_ledger(db)
+        if archived:
+            records = db.scalars(select(EvidenceRecord).where(EvidenceRecord.event_type == "protection_digest")
+                                 .order_by(EvidenceRecord.sequence.desc()).limit(60))
+            output([row.payload for row in records])
+            return
         output(summarize(db, days))
 
 
@@ -76,7 +123,7 @@ def cycle(db, target, *, baseline=None, snapshot=None, services=(), linux=False,
     if any(p.resolve().is_relative_to(root) for p in reserved):
         raise ValueError("Choose a directory separate from Attesta state")
     scope = fingerprint([str(root), baseline, snapshot, sorted(services), linux])
-    alerts, incomplete, signals, checks = [], [], {}, {}
+    alerts, incomplete, signals, checks, metrics = [], [], {}, {}, {}
 
     def assess(name, operation):
         try:
@@ -97,6 +144,7 @@ def cycle(db, target, *, baseline=None, snapshot=None, services=(), linux=False,
         data = scanner.scan(root, hashes=scanner.load_hashes(hashes), budget_seconds=budget)
         data.update(scan_id=uuid4().hex, trigger="protection")
         record(db, "scan", data["scan_id"], data)
+        metrics.update(scanned=data["scanned"], flagged=data["flagged"], reviewed=data["reviewed"])
         pending = sorted(finding_id(data, f) for f in data["files"] if f["matches"] and not f.get("review_until"))
         state = "incomplete" if data["status"] == "incomplete" else ("review" if pending else "ok")
         return state, [pending, data["errors"]]
@@ -106,6 +154,7 @@ def cycle(db, target, *, baseline=None, snapshot=None, services=(), linux=False,
         diff = integrity.compare(approved, integrity.capture(Path(approved["root"])))
         diff["baseline_id"] = baseline
         integrity.save(db, "check", baseline, diff)
+        metrics["changed"] = len(diff["changes"])
         return ("ok" if diff["status"] == "unchanged" else diff["status"]), diff
 
     def host():
@@ -114,11 +163,12 @@ def cycle(db, target, *, baseline=None, snapshot=None, services=(), linux=False,
         report = hardening.local_report()
         append_evidence(db, event_type="hardening_assessment", subject_id=report["id"], payload=report)
         db.commit()
+        metrics.update(failed=report["counts"].get("fail", 0), unknown=report["counts"].get("unknown", 0))
         issues = [c for c in report["checks"] if c["status"] != "pass"]
         return ("incomplete" if report["counts"].get("unknown") else ("review" if issues else "ok")), issues
 
     def drill():
-        recovery_sets.drill_set(db, snapshot)
+        metrics["verified_files"] = recovery_sets.drill_set(db, snapshot)["files"]
         return "ok", None
 
     assess("malware", files)
@@ -140,9 +190,10 @@ def cycle(db, target, *, baseline=None, snapshot=None, services=(), linux=False,
     signature = fingerprint(signals)
     same = bool(previous and previous.payload["signature"] == signature and previous.payload["announced"])
     notify = bool(alerts and not muted and not same)
-    result = dict(id=uuid4().hex, completed=now.isoformat(), interval=interval, recurring=recurring, checks=checks,
+    result = dict(id=uuid4().hex, completed=now.isoformat(), interval=interval, recurring=recurring, checks=checks, metrics=metrics,
                   alerts=alerts, incomplete=incomplete, signature=signature, quiet=muted,
                   notify=notify, announced=notify or same)
+    archive_periods(db, now)
     append_evidence(db, event_type=EVENT, subject_id=scope, payload=result)
     db.commit()
     return result

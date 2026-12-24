@@ -216,6 +216,15 @@ def local_overview(db: Session = Depends(get_db)):
     return overview(db)
 
 
+@router.get("/fleet")
+def fleet_status(db: Session = Depends(get_db)):
+    from attesta.fleet import dashboard
+    try:
+        return dashboard(db)
+    except ValueError:
+        raise HTTPException(503, "Fleet evidence unavailable or invalid") from None
+
+
 @router.get("/reports/findings")
 def findings_report(search: str = "", state: str = "", severity: str = "", history: bool = False,
                     export: str = "", limit: int = Query(25, ge=1, le=200),

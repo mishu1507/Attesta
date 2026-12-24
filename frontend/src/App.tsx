@@ -123,7 +123,7 @@ interface RuleDetail {
   yaml_content: string;
 }
 
-type Section = "reports" | "overview" | "history" | "servers" | "discover" | "verdicts" | "fix" | "evidence";
+type Section = "fleet" | "reports" | "overview" | "history" | "servers" | "discover" | "verdicts" | "fix" | "evidence";
 
 const STATE_STYLES: Record<string, { bg: string; color: string; label: string }> = {
   exposed: { bg: "rgba(220, 38, 38, 0.14)", color: "var(--danger)", label: "Exposed" },
@@ -141,6 +141,7 @@ const API_BASE = import.meta.env.VITE_API_URL || "";
 
 import Reports from "./Reports";
 import Overview from "./Overview";
+import Fleet from "./Fleet";
 import History from "./History";
 
 export default function App() {
@@ -155,6 +156,7 @@ export default function App() {
   if (role === "error") return <p>Sign-in unavailable. Check your local API and credentials. <button onClick={() => location.reload()}>Retry</button></p>;
   if (role !== "admin") return <main style={{padding: 24}}><h1>Attesta · {role}</h1>
     <Overview base={API_BASE} />
+    <Fleet base={API_BASE} />
     <Reports base={API_BASE} />
     <History base={API_BASE} canQueue={role === "operator"} /></main>;
   return <AdminDashboard />;
@@ -826,6 +828,7 @@ function AdminDashboard() {
 
   const navItems: { key: Section; title: string; subtitle: string; guide: string }[] = [
     { key: "overview", title: "Overview", subtitle: "Local assessment results", guide: "Review coverage, evidence and the latest results stored on this installation." },
+    { key: "fleet", title: "Fleet", subtitle: "Enrolled servers", guide: "Review signed protection reports across groups and environments." },
     { key: "reports", title: "Reports", subtitle: "Filter and export findings", guide: "Select a scope and export all matching results as CSV, JSON or printable HTML." },
     { key: "history", title: "Scan history", subtitle: "Findings and offline rechecks",
       guide: "Review recorded results or re-evaluate saved facts with the approved rule." },
@@ -937,7 +940,7 @@ function AdminDashboard() {
                 : navItems.find((n) => n.key === section)?.guide}
             </p>
           </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          {section !== "fleet" && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             {!auditorMode && (
               <button onClick={seedDemo} disabled={busy} style={primaryBtnStyle}>
                 {busy ? "Working..." : "Seed Demo"}
@@ -955,7 +958,7 @@ function AdminDashboard() {
             <a href={`${API_BASE}/api/evidence/csaf/${approvedRule}`} target="_blank" rel="noreferrer" style={secondaryBtnStyle}>
               CSAF 2.0
             </a>
-          </div>
+          </div>}
         </header>
 
         {toast && (
@@ -965,7 +968,7 @@ function AdminDashboard() {
         )}
 
         {/* KPI Strip */}
-        {section === "overview" ? <Overview key={demoRevision} base={API_BASE} history={() => setSection("history")} reports={() => setSection("reports")} /> : (<section style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 14, marginBottom: 22 }}>
+        {section === "fleet" ? <Fleet base={API_BASE}/> : section === "overview" ? <Overview key={demoRevision} base={API_BASE} history={() => setSection("history")} reports={() => setSection("reports")} /> : (<section style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 14, marginBottom: 22 }}>
           <KpiCard label="Exposed verdicts" value={String(exposedCount)} accent={exposedCount > 0 ? "var(--danger)" : "var(--ok)"} />
           <KpiCard label="Verified Closed" value={String(closedCount)} accent="var(--ok)" />
           <KpiCard label="Unknown (Never Safe)" value={String(unknownCount)} accent={unknownCount > 0 ? "var(--warn)" : "var(--muted)"} />
