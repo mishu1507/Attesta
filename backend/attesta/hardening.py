@@ -113,7 +113,7 @@ def run(config: list[str] = typer.Option([], "--config", help="Override a local 
     report = assess(Path("/"), effective_ssh())
     if not base_only:
         report["checks"].extend(service_checks(overrides))
-        report["profile"] = "linux-services-v2"
+        report["profile"] = "linux-services-v3"
         report["counts"] = dict(Counter(c["status"] for c in report["checks"]))
         report["coverage"] = "incomplete" if report["counts"].get("unknown") else "complete"
     with session() as db:

@@ -3,6 +3,54 @@ import json
 from attesta.hardening import assess
 
 
+def test_service_profile_v3(tmp_path):
+    from attesta.service_checks import PATHS, service_checks
+    files = {key: tmp_path / key for key in PATHS}
+    for key, text in {
+        "login": "UMASK 027\nENCRYPT_METHOD YESCRYPT",
+        "journal": "[Other]\nStorage=volatile\n[Journal]\nStorage=persistent\nSeal=no",
+        "audit": "write_logs = yes\ndisk_full_action = exec /private/path",
+        "apt": 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "0";',
+        "docker": '{"live-restore":true}',
+        "postgres": "log_disconnections=off",
+        "php": "session.use_strict_mode=1",
+        "laravel": "SESSION_HTTP_ONLY=false",
+    }.items():
+        files[key].write_text(text)
+    results = service_checks(files)
+    assert "/private/path" not in json.dumps(results)
+    checks = {r["id"]: r["status"] for r in results}
+    assert len(checks) == 38
+    for key in ["login.UMASK", "login.ENCRYPT_METHOD", "journal.Storage", "audit.write_logs",
+                "audit.disk_full_action", "apt.APT::Periodic::Update-Package-Lists",
+                "docker.live-restore", "php.session.use_strict_mode"]:
+        assert checks[key] == "pass"
+    for key in ["journal.Seal", "apt.APT::Periodic::Unattended-Upgrade",
+                "postgres.log_disconnections", "laravel.SESSION_HTTP_ONLY"]:
+        assert checks[key] == "fail"
+    files["journal"].write_text("[Journal]\nStorage=persistent\nStorage=volatile")
+    files["apt"].write_text("APT::Periodic::Unattended-Upgrade invalid;")
+    files["audit"].write_text("disk_full_action = exec")
+    rows = {r["id"]: r["status"] for r in service_checks(files)}
+    for name in ["journal.Storage", "journal.Seal", "apt.APT::Periodic::Unattended-Upgrade", "audit.disk_full_action"]:
+        assert rows[name] == "unknown"
+
+
+def test_posture_compares_equal_profiles_only():
+    from datetime import datetime
+    from types import SimpleNamespace
+    from attesta.overview import posture
+
+    def report(day, status, profile="v3", key="test"):
+        checks = [dict(id=key, status=status), dict(id="missing", status="unknown")]
+        return SimpleNamespace(created_at=datetime(2026, 1, day), payload=dict(profile=profile, checks=checks))
+
+    assert posture([]) is None
+    result = posture([report(4, "pass"), report(3, "pass", "v2"), report(2, "pass", key="other"), report(1, "fail")])
+    assert result["total"] == 2
+    assert [(r["passed"], r["failed"], r["unknown"]) for r in result["trend"]] == [(0, 1, 1), (1, 0, 1)]
+
+
 def test_local_baseline(tmp_path):
     settings = tmp_path / "proc/sys/kernel"
     settings.mkdir(parents=True)
@@ -49,7 +97,7 @@ def test_services_and_redaction(tmp_path):
     for module, content in samples.items():
         paths[module].write_text(content)
     rows = service_checks(paths)
-    assert len(rows) == 26 and "top-secret-value" not in json.dumps(rows)
+    assert len(rows) == 38 and "top-secret-value" not in json.dumps(rows)
     assert "private-token" not in json.dumps(rows)
     checks = {r["id"]: r["status"] for r in rows}
     for key in ["ufw.ENABLED", "firewall.DEFAULT_INPUT_POLICY", "nginx.server_tokens",

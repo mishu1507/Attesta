@@ -32,6 +32,10 @@ export default function History({base, canQueue}: {base: string; canQueue: boole
   const [integrity, setIntegrity] = useState<IntegrityEvent[]>([]);
   const [reports, setReports] = useState<Baseline[]>([]);
   const [fileEvents, setFileEvents] = useState<FileEvent[]>([]);
+  const [vaultPage, setVaultPage] = useState(0);
+  const [vault, setVault] = useState<{more:boolean;items:{id:string;time:string;state:string;sha256?:string}[]}>();
+  const [vaultError,setVaultError] = useState(false);
+  const [vaultFilter,setVaultFilter] = useState("");
   const [runs, setRuns] = useState<Run[]>([]);
   const [selected, select] = useState("");
   const [items, setItems] = useState<Finding[]>([]);
@@ -40,6 +44,17 @@ export default function History({base, canQueue}: {base: string; canQueue: boole
   const [offset, setOffset] = useState(0);
   const [busy, setBusy] = useState(false);
   const pending = runs.some(r => ["queued", "running"].includes(r.status));
+
+  useEffect(()=>{
+    const controller = new AbortController();
+    setVault(undefined);
+    setVaultError(false);
+    fetch(base+"/api/malware/quarantine?offset="+vaultPage*10,{signal:controller.signal,cache:"no-store"})
+      .then(response=>{if(!response.ok) throw Error(); return response.json();})
+      .then(data=>{if(!controller.signal.aborted) setVault(data);})
+      .catch(()=>{if(!controller.signal.aborted) setVaultError(true);});
+    return ()=>controller.abort();
+  },[base,vaultPage,revision]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -120,6 +135,21 @@ export default function History({base, canQueue}: {base: string; canQueue: boole
           {row.status !== "pass" && <div>{row.recommendation}</div>}
         </article>))}
     </details>)}
+    <h3>Quarantine review</h3>
+    <p>Last recorded action per item. Confirm the local vault and verify evidence before taking action. Files stay on the host.</p>
+    {vaultError ? <p role="alert">Cannot load quarantine records.</p> : !vault ? <p>Loading quarantine…</p> :
+      <>
+        <div className="post-filters"><input aria-label="Filter quarantine page" placeholder="Filter this page by item ID, state or SHA-256" type="search" value={vaultFilter} onChange={e=>setVaultFilter(e.target.value)}/></div>
+        {!vault.items.length && <p>No quarantine records on this page.</p>}
+        {vault.items.filter(row=>[row.id,row.state,row.sha256].join(" ").includes(vaultFilter.toLowerCase().trim())).map(row=>
+          <article key={row.id} style={{padding:"12px 0",overflowWrap:"anywhere",borderBottom:"1px solid var(--raised)"}}>
+            <strong>{row.state.split("_").join(" ")}</strong> · {new Date(row.time).toLocaleString()}
+            <div>Item <code>{row.id}</code></div>
+            {row.sha256 && <div>SHA-256 <code>{row.sha256}</code></div>}
+            {row.state.endsWith("_requested") && <p>Completion unconfirmed. Inspect the vault and source locally before retrying.</p>}
+          </article>)}
+        <button disabled={!vaultPage} onClick={()=>setVaultPage(n=>n-1)}>Newer items</button> Page {vaultPage+1} <button disabled={!vault.more} onClick={()=>setVaultPage(n=>n+1)}>Older items</button>
+      </>}
     <details open={fileEvents.length > 0} style={{margin: "20px 0"}}>
       <summary style={{cursor: "pointer", fontWeight: 600}}>YARA · Recent file activity</summary>
       {!fileEvents.length && <p>Run <code>attesta malware scan PATH</code> locally with this database to record a file assessment.</p>}

@@ -1,4 +1,5 @@
 """Only run inside a fresh, disposable Linux image with networking disabled."""
+import hashlib
 import json
 import os
 import selectors
@@ -11,10 +12,13 @@ from attesta.evidence.ledger import verify_evidence_chain
 from attesta.api.jobs import hardening_history, malware_history, recovery_history
 
 assert not any(os.getenv(k) for k in ("ATTESTA_LLM_API_KEY", "ATTESTA_NVD_API_KEY", "ATTESTA_GITHUB_TOKEN"))
-with tempfile.TemporaryDirectory() as target:
+with tempfile.TemporaryDirectory() as target, tempfile.TemporaryDirectory() as policy:
     folder = Path(target)
     (folder / "initial").write_text("ordinary")
-    with subprocess.Popen(["attesta", "--no-banner", "malware", "monitor", target, "--interval", "3"],
+    hashes = Path(policy) / "hashes.txt"
+    hashes.write_text(hashlib.sha256(b"ordinary").hexdigest())
+    with subprocess.Popen(["attesta", "--no-banner", "malware", "monitor", target, "--interval", "3",
+                           "--hashes", str(hashes)],
                           stdout=subprocess.PIPE, text=True) as worker:
         try:
             with selectors.DefaultSelector() as selector:
@@ -24,9 +28,13 @@ with tempfile.TemporaryDirectory() as target:
                     data = json.loads(worker.stdout.readline())
                     print(data["trigger"], data["scanned"], data["flagged"])
                     assert data["trigger"] == trigger
+                    assert data["hash_list_entries"] == 1
+                    if trigger == "scheduled":
+                        assert data["flagged"] == data["scanned"]
+                        assert any(m["rule"] == "Local_SHA256_Match" for f in data["files"] for m in f["matches"])
                     if data["scanned"] == 1 and trigger == "scheduled":
                         (folder / "marker").write_text("ATTESTA-YARA-SELF-TEST-01")
-                    else:
+                    elif trigger == "change":
                         assert data["flagged"] == 1
         finally:
             worker.terminate()
@@ -35,7 +43,12 @@ run = subprocess.run(["attesta", "--no-banner", "hardening", "assess"], capture_
 assert run.returncode in (0, 2, 3), run.stderr
 report = json.loads(run.stdout)
 print(report["profile"], report["counts"])
-assert len(report["checks"]) == 47
+assert len(report["checks"]) == 59
+status = json.loads(subprocess.check_output(["attesta", "--no-banner", "status", "--json"]))
+assert status["posture"]["total"] == 59
+assert status["posture"]["trend"][-1]["unknown"] == report["counts"].get("unknown", 0)
+
+
 def integrity(*args):
     result = subprocess.run(["attesta", "--no-banner", "integrity", *args],
                             capture_output=True, text=True, check=True)

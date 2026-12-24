@@ -96,6 +96,27 @@ Do not manually edit the revision history.
 
 ## Local YARA assessment
 
+### Optional offline hash matching
+
+Use a trusted local text file containing one SHA-256 digest per line. Blank lines and lines beginning
+with `#` are ignored. Uppercase and lowercase hex are accepted. Empty lists, invalid entries, links
+and lists over 4 MiB are rejected. Keep the list outside the scanned tree.
+
+```sh
+attesta malware scan PATH --hashes known-hashes.txt
+attesta malware monitor PATH --hashes known-hashes.txt --interval 3600
+```
+
+The monitor reads the list at startup. Restart it after replacing the list. Each signed report
+records the list fingerprint and unique entry count. A match appears as `Local_SHA256_Match`.
+Check list provenance and file context before manually quarantining anything. A digest match
+does not establish malicious intent. No file or hash is submitted to a reputation service.
+
+Open **Scan history → Quarantine review** to see the last recorded action per item, ten items
+per page. Filter the current page by state, ID or digest. An unconfirmed request can indicate
+failure or interruption. Verify local storage and the ledger before acting. The dashboard offers
+no remote file operations and omits the original path.
+
 Install the current Python package (or rebuild the image) to include yara-python.
 Once installed, these commands use local files, a local database and the evidence signing key.
 No API key, account, upload or online reputation service is involved. Run as the least privileged
@@ -177,9 +198,13 @@ Use one updater per active file. Attesta does not fetch public signatures or pro
 ### Linux hardening assessments
 
 Run `attesta --no-banner hardening assess` directly on a Linux host to evaluate that
-environment. The default profile contains 47 checks. Use `--base-only` for the original
+environment. The default profile `linux-services-v3` contains 59 checks. Use `--base-only` for the original
 21 kernel, SSH, file permission and account checks. The expanded profile also reads local UFW,
 Nginx, Apache, PHP, PostgreSQL, MySQL, Redis, Docker, Laravel and certificate configuration.
+It also checks login defaults, journal persistence and sealing configuration, audit logging and
+disk-full policy, and daily APT refresh and unattended upgrade directives. These are configuration
+observations only. Review effective PAM settings, journald overrides, sealing keys, actual update
+history, logging capacity and availability requirements with the system owner.
 Override distribution-specific locations with repeated options such as
 `--config php=/etc/php/8.3/fpm/php.ini --config certificate=/etc/ssl/site.pem`.
 These file checks cannot establish runtime state or resolve every include and override.
@@ -193,6 +218,21 @@ checks do not evaluate ACLs. The account checks do not read password hashes. SSH
 `/usr/sbin/sshd -T` and does not evaluate per-user Match blocks. Missing permissions or unavailable
 inputs produce unknown results. Container results describe the container namespace.
 This starter policy is not a CIS certification or a complete configuration audit.
+
+### Interpreting the dashboard
+
+The overview shows the latest local hardening assessment when evidence verification succeeds.
+Pass rate is passes divided by all checks. Coverage is passes plus failures divided by all checks.
+Percentages round down and unknowns never earn credit. The dashboard compares matching profiles
+and check identifiers from the last 12 assessments on this installation. Keep one environment per
+database for meaningful comparisons. Search checks or advice and filter by severity and result.
+The JSON download contains all checks and the chart data regardless of filters. It is a summary,
+not an independently verifiable evidence export. Treat it as sensitive.
+
+The optional 30-second refresh pauses when the tab is hidden. It refreshes recorded results
+without initiating a scan. The evidence timeline shows the latest 12 event types and local times.
+
+![Filtered Linux hardening panel using synthetic service settings](hardening.png)
 
 ## File integrity and local recovery
 

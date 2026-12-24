@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Expanded the default Linux profile from 47 to 59 checks and added local SHA-256 matching to scans and monitoring.
+- Added pass rate, coverage, comparable run history, filters, JSON export, evidence timeline and read-only quarantine review.
+
 - Added guided setup, isolated Compose demo and local virtual environment installation.
 - Added dashboard serving for UI-enabled wheels, check alias and non-interactive demo seeding.
 - Added Compose repair, upgrade, application image rollback and volume-preserving uninstall.

@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import "./overview.css";
+import Posture, {type Assessment} from "./Posture";
 
 type Result = {time:string; id:string};
 type Report = {
   assets:number; unassessed:number; verdicts:Record<string,number>; jobs:number;
   ledger:{valid:boolean;records:number;archived_untrusted:number};
-  malware: (Result & {flagged:number; scanned:number; status:string; trigger:string}) | null;
+  activity:{time:string;event:string;sequence:number}[];
+  posture:Assessment|null;
+  malware: (Result & {flagged:number; scanned:number; status:string; trigger:string;hash_list_entries?:number}) | null;
   integrity: (Result & {status:string; counts:Record<string,number>}) | null;
   hardening: (Result & {counts:Record<string,number>}) | null;
   drill: (Result & {files:number;verified:boolean}) | null;
@@ -16,6 +19,12 @@ export default function Overview({base, history, reports}: {base:string;history?
   const [error,setError] = useState(false);
   const [revision,refresh] = useState(0);
   const [loading,setLoading] = useState(true);
+  const [live,setLive] = useState(false);
+  useEffect(()=>{
+    if (!live || loading) return;
+    const timer = window.setInterval(()=>{if(!document.hidden) refresh(n=>n+1);},30000);
+    return ()=>window.clearInterval(timer);
+  },[live,loading]);
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
@@ -36,17 +45,32 @@ export default function Overview({base, history, reports}: {base:string;history?
     ["Mitigated",v.mitigated_by_config||0,"accent"],["Not applicable",v.not_applicable||0,"muted"]
   ] as const;
   const rows = [
-    ["YARA file scan",m,m && (m.flagged+" flagged / "+m.scanned+" scanned · "+m.status),m && (m.flagged || m.status==="incomplete"),"attesta malware scan PATH"],
+    ["YARA file scan",m,m && (m.flagged+" flagged / "+m.scanned+" scanned · "+m.status+(m.hash_list_entries?" · "+m.hash_list_entries+" local hashes":"")),m && (m.flagged || m.status==="incomplete"),"attesta malware scan PATH"],
     ["File integrity",i,i && (i.status+" · "+Object.values(i.counts).reduce((a,b)=>a+b,0)+" changes"),i && i.status!=="unchanged","attesta integrity baseline PATH"],
     ["Linux hardening",h,h && ((h.counts.fail||0)+" failed · "+(h.counts.unknown||0)+" unknown"),h && (h.counts.fail||h.counts.unknown),"attesta hardening assess"],
     ["Recovery drill",d,d && (d.files+" files · "+(d.verified?"verified":"review required")),d && !d.verified,"attesta recovery drill SNAPSHOT_ID"]
   ] as const;
+  const attention = [
+    v.exposed && v.exposed+" exposed verdicts",
+    v.unknown && v.unknown+" unresolved verdicts",
+    data.unassessed && data.unassessed+" assets without verdicts",
+    m?.flagged && m.flagged+" files flagged",
+    m?.status==="incomplete" && "File scan incomplete",
+    i && i.status!=="unchanged" && "Review file integrity",
+    h?.counts.fail && h.counts.fail+" hardening failures",
+    h?.counts.unknown && h.counts.unknown+" checks without evidence",
+    d && !d.verified && "Review recovery drill"
+  ].filter(Boolean);
   return <section className="overview">
-    <div className="ov-line"><strong>Local assessments</strong><div>{reports && <button onClick={reports}>Open reports</button>} {history && <button onClick={history}>View history</button>} {reload}</div></div>
+    <div className="ov-line"><strong>Local assessments</strong><label><input type="checkbox" checked={live} onChange={e=>setLive(e.target.checked)}/> Refresh every 30s</label><div className="ov-line">{reports && <button onClick={reports}>Open reports</button>} {history && <button onClick={history}>View history</button>} {reload}</div></div>
+    {!l.valid && <article role="alert" className="ov-alert"><strong>Evidence verification failed</strong><p>Treat all displayed results as untrusted. Check the original database and signing identity with <code>attesta doctor</code>.</p></article>}
+    {!!attention.length && <article className="ov-alert"><strong>Needs attention</strong>
+      <ul>{attention.map(text=><li key={String(text)}>{text}</li>)}</ul>
+    </article>}
     {l.archived_untrusted > 0 && <article role="status"><strong>Signing key replaced</strong>
       <p>{l.archived_untrusted} records from a revoked signer are archived and excluded from verified evidence. Reassess affected assets before relying on old results.</p>
     </article>}
-    {!total && <article>
+    {!total && !m && !h && !i && !d && <article>
       <strong>Start with a local assessment</strong>
       <ol style={{lineHeight:1.9}}>
         <li>From your Attesta working directory, run <code>attesta init</code> to check storage and starter rules.</li>
@@ -65,6 +89,7 @@ export default function Overview({base, history, reports}: {base:string;history?
       <div className="ov-key">{groups.map(([label,count,color])=><span key={label}><i style={{background:"var(--"+color+")"}}/>{label} <strong>{count}</strong></span>)}</div></> :
       <p>No vulnerability assessments recorded yet.</p>}
     </article>
+    {l.valid && data.posture && <Posture report={data.posture}/>}
     <article><strong>Most recent result by check</strong>
       {rows.map(([name,item,summary,attention,command])=><div key={name} className="ov-result">
         <b>{name}</b>
@@ -72,5 +97,10 @@ export default function Overview({base, history, reports}: {base:string;history?
         {item?<small>{new Date(item.time).toLocaleString()}</small>:<code>{command}</code>}
       </div>)}
     </article>
+    {!!data.activity?.length && <article><div className="ov-line"><strong>Evidence timeline</strong><small>Latest {data.activity.length} events</small></div>
+      <ol className="ov-timeline">{data.activity.map(item=><li key={item.sequence}>
+        <small>#{item.sequence}</small><b>{item.event.split("_").join(" ")}</b><small>{new Date(item.time).toLocaleString()}</small>
+      </li>)}</ol>
+    </article>}
   </section>;
 }

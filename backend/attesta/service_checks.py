@@ -8,6 +8,10 @@ from pathlib import Path
 from cryptography import x509
 
 PATHS = {
+    "login": "/etc/login.defs",
+    "journal": "/etc/systemd/journald.conf",
+    "audit": "/etc/audit/auditd.conf",
+    "apt": "/etc/apt/apt.conf.d/20auto-upgrades",
     "ufw": "/etc/ufw/ufw.conf",
     "firewall": "/etc/default/ufw",
     "nginx": "/etc/nginx/nginx.conf",
@@ -22,6 +26,18 @@ PATHS = {
 }
 # module, directive, accepted values, priority, operator guidance
 POLICY = [
+    ("login", "UMASK", "027|077|0027|0077", "medium", "Review creation defaults for new accounts and shared folders."),
+    ("login", "ENCRYPT_METHOD", "yescrypt|sha512", "medium", "Check the distribution password policy and PAM configuration separately."),
+    ("journal", "Storage", "persistent", "medium", "Check log retention across restarts and available disk capacity."),
+    ("journal", "Seal", "yes|true|1|on", "medium", "Verify journal sealing keys are provisioned and verification material is kept separately."),
+    ("audit", "write_logs", "yes", "high", "Check that audit events reach protected storage."),
+    ("audit", "disk_full_action", "single|halt|exec", "medium", "Plan an audit disk exhaustion response with the availability owner before changes."),
+    ("apt", "APT::Periodic::Update-Package-Lists", "1", "medium", "Verify daily package index refresh and inspect timer status."),
+    ("apt", "APT::Periodic::Unattended-Upgrade", "1", "medium", "Review update windows, permitted origins and restart policy."),
+    ("docker", "live-restore", "true", "low", "Check workload compatibility and daemon restart behavior."),
+    ("php", "session.use_strict_mode", "on|1|true", "medium", "Review session ID validation with the application owner."),
+    ("postgres", "log_disconnections", "on|true|1", "low", "Review connection audit requirements and log retention."),
+    ("laravel", "SESSION_HTTP_ONLY", "true|1|(true)", "medium", "Review session cookie visibility and cached settings."),
     ("ufw", "ENABLED", "yes", "high", "Check management access and confirm UFW starts with the host."),
     ("firewall", "DEFAULT_INPUT_POLICY", "drop|reject", "high", "Review required ingress before restricting defaults."),
     ("firewall", "DEFAULT_FORWARD_POLICY", "drop|reject", "medium", "Review forwarding requirements for routers and containers."),
@@ -83,17 +99,35 @@ def directives(text, module, key):
     for line in text.splitlines():
         line = line.strip()
         if line.startswith("["):
+            if module == "journal":
+                section = line
+                continue
             section = line.lower()
+            continue
+        if module == "journal" and section != "[Journal]":
+            continue
+        if module == "apt":
+            match = re.fullmatch(re.escape(key) + r'\s+"([0-9]+)"\s*;\s*(?://.*)?', line)
+            if match:
+                values.append(match[1])
+            elif re.match(re.escape(key) + r"\s", line):
+                values.append("$unresolved")
+            continue
+        if module == "audit" and key == "disk_full_action" and re.fullmatch(
+                r"disk_full_action\s*=\s*exec\s+/[^\s#]+", line, re.I):
+            values.append("exec")
             continue
         if module == "mysql" and section != "[mysqld]":
             continue
         if module in {"php", "mysql"}:
             line = line.split(";", 1)[0]
         line = line.split("#", 1)[0].strip()
-        sep = r"\s+" if module in {"apache", "redis"} else r"\s*=\s*"
-        flags = 0 if module in {"laravel", "ufw", "firewall"} else re.I
+        sep = r"\s+" if module in {"apache", "redis", "login"} else r"\s*=\s*"
+        flags = 0 if module in {"laravel", "ufw", "firewall", "journal", "login"} else re.I
         match = re.fullmatch(re.escape(key) + sep + r"(.+)", line, flags)
-        if match:
+        if match and module == "audit" and key == "disk_full_action" and match[1].lower() == "exec":
+            values.append("$unresolved")
+        elif match:
             values.append(match[1].strip().strip(chr(34) + chr(39)).lower())
     return values
 

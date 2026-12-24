@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from attesta.db import SessionLocal, get_db
@@ -164,6 +164,21 @@ def malware_history(limit: int = Query(20, ge=1, le=50), offset: int = Query(0, 
                          flagged=data.get("flagged"), errors=len(data.get("errors", [])),
                          rules=sorted(names)[:20], sha256=data.get("sha256")))
     return rows
+
+
+@router.get("/malware/quarantine")
+def quarantine_log(limit: int = Query(10, ge=1, le=50), offset: int = Query(0, ge=0),
+                   db: Session = Depends(get_db)):
+    """Last recorded action per item, including interrupted requests. No file access."""
+    events = ("malware_quarantine_requested", "malware_quarantined",
+              "malware_restore_requested", "malware_restored")
+    latest = select(func.max(EvidenceRecord.sequence)).where(
+        EvidenceRecord.event_type.in_(events)).group_by(EvidenceRecord.subject_id)
+    rows = db.scalars(select(EvidenceRecord).where(EvidenceRecord.sequence.in_(latest))
+                      .order_by(EvidenceRecord.sequence.desc()).offset(offset).limit(limit+1)).all()
+    return dict(more=len(rows) > limit, items=[
+        dict(id=row.subject_id, time=row.created_at, state=row.event_type.removeprefix("malware_"),
+             sha256=row.payload.get("sha256")) for row in rows[:limit]])
 
 
 @router.get("/hardening/history")

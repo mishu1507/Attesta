@@ -165,6 +165,7 @@ function AdminDashboard() {
     () => (localStorage.getItem("attesta_theme") as "dark" | "light") || "light"
   );
   const [section, setSection] = useState<Section>("overview");
+  const [demoRevision, setDemoRevision] = useState(0);
   const [assets, setAssets] = useState<Asset[]>([]);
   const [verdicts, setVerdicts] = useState<Verdict[]>([]);
   const [rules, setRules] = useState<RuleItem[]>([]);
@@ -405,6 +406,7 @@ function AdminDashboard() {
         return;
       }
       await refresh();
+      setDemoRevision(n => n + 1);
       notify("Seeded 5-host nginx demo scenario and signed evidence ledger.");
     } finally {
       setBusy(false);
@@ -963,7 +965,7 @@ function AdminDashboard() {
         )}
 
         {/* KPI Strip */}
-        {section === "overview" ? <Overview base={API_BASE} history={() => setSection("history")} reports={() => setSection("reports")} /> : (<section style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 14, marginBottom: 22 }}>
+        {section === "overview" ? <Overview key={demoRevision} base={API_BASE} history={() => setSection("history")} reports={() => setSection("reports")} /> : (<section style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 14, marginBottom: 22 }}>
           <KpiCard label="Exposed verdicts" value={String(exposedCount)} accent={exposedCount > 0 ? "var(--danger)" : "var(--ok)"} />
           <KpiCard label="Verified Closed" value={String(closedCount)} accent="var(--ok)" />
           <KpiCard label="Unknown (Never Safe)" value={String(unknownCount)} accent={unknownCount > 0 ? "var(--warn)" : "var(--muted)"} />
