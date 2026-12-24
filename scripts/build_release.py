@@ -28,6 +28,8 @@ INCLUDE_FILES = [
     "docs/fleet.md",
     "docs/operations.md",
     "docs/manual.md",
+    "docs/tour.md",
+    "docs/attesta-tour.mp4",
     "docker-compose.yml",
     "Dockerfile.backend",
     "Dockerfile.frontend",
@@ -45,7 +47,10 @@ def write_source(zf, path):
     data = path.read_bytes()
     if unsafe(name, data):
         raise ValueError(f"Refusing sensitive release input: {name}")
-    zf.writestr("attesta/" + name, data)
+    entry = zipfile.ZipInfo("attesta/" + name, (2020, 1, 1, 0, 0, 0))
+    entry.create_system = 3
+    entry.external_attr = (0o100755 if name.endswith(".sh") else 0o100644) << 16
+    zf.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
 
 
 def build_zip() -> Path:
@@ -68,7 +73,7 @@ def assemble(candidate):
             base = ROOT / d
             if not base.is_dir():
                 raise FileNotFoundError(base)
-            for p in base.rglob("*"):
+            for p in sorted(base.rglob("*"), key=lambda path: path.as_posix()):
                 if p.is_symlink() or p.is_dir() or (p.parent / "manifest.json").is_file() and (p.parent / "content.bin").is_file():
                     continue
                 if p.name.lower().startswith(".env") or p.name.lower().endswith((".key", ".db", ".pem", ".sqlite", ".sqlite3", "-wal", "-shm", ".pfx", ".p12")) or any(part in EXCLUDE_PARTS for part in p.relative_to(ROOT).parts):

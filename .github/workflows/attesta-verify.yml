@@ -9,6 +9,18 @@ permissions:
   contents: read
 
 jobs:
+  integrity-scale:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install .
+      - run: python -u scripts/check_scale.py files --count 1000000
+
   attesta:
     runs-on: ubuntu-latest
     steps:
@@ -37,7 +49,21 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/auditor"
           "$RUNNER_TEMP/auditor/bin/python" -m pip install pip-audit
-      - run: python scripts/build_release.py
+      - name: Check scale profiles and offline release verification
+        run: |
+          python scripts/check_scale.py files
+          python scripts/check_scale.py history
+          python scripts/build_release.py
+          cp dist/attesta-bundle.zip "$RUNNER_TEMP/first.zip"
+          python scripts/build_release.py
+          cmp "$RUNNER_TEMP/first.zip" dist/attesta-bundle.zip
+          python scripts/release_proof.py inventory
+          public=$(python scripts/release_proof.py init --key "$RUNNER_TEMP/test.key")
+          python scripts/release_proof.py sign --key "$RUNNER_TEMP/test.key"
+          python scripts/release_proof.py verify --public "$public"
+          cp dist/attesta-bundle.* "$RUNNER_TEMP/"
+          echo bad >> "$RUNNER_TEMP/attesta-bundle.cdx.json"
+          if python scripts/release_proof.py verify --bundle "$RUNNER_TEMP/attesta-bundle.zip" --public "$public" 2>/dev/null; then exit 1; fi
       - name: Test packaged deployment
         run: |
           (cd dist && sha256sum -c attesta-bundle.zip.sha256)
@@ -51,6 +77,7 @@ jobs:
           docker compose exec -T api python -m pip list --format=freeze | grep -vi '^attesta==' > "$RUNNER_TEMP/runtime.txt"
           "$RUNNER_TEMP/auditor/bin/pip-audit" --no-deps --disable-pip -r "$RUNNER_TEMP/runtime.txt"
           docker compose exec -T api python - < scripts/check_demo.py
+          docker compose exec -T api python - --burst < scripts/check_load.py
           python scripts/check_restore.py --project attesta
           docker run --rm --network none -i "$(docker compose images -q api)" python - < scripts/check_offline_linux.py
           docker run --rm --network none --memory 256m --memory-swap 256m -i "$(docker compose images -q api)" python - < scripts/check_endurance.py
@@ -80,4 +107,5 @@ jobs:
           path: |
             dist/attesta-bundle.zip
             dist/attesta-bundle.zip.sha256
+            dist/attesta-bundle.cdx.json
             ${{ runner.temp }}/wheels/attesta-*.whl

@@ -9,6 +9,14 @@ Self-hosted · Local credentials · **No external API key required**
 
 > **Upgrading an older installation?** A retired signing key and database remain in Git history. Read the [incident and rotation instructions](docs/manual.md#required-action-for-older-installations) before starting an existing deployment.
 
+## Terminal and web dashboard
+
+[Watch the CLI and dashboard walkthrough](docs/attesta-tour.mp4) · [Follow along on Windows, Linux or macOS](docs/tour.md)
+
+Use `attesta --help` for commands, `attesta console` for an interactive session, or
+`attesta --no-banner status --json` for automation. Run `attesta dashboard` in the
+same state directory to review those results in your browser. The CLI works independently.
+
 ## Try five synthetic servers
 
 Install Python 3.11+ and Docker Compose v2 or newer. The first build downloads dependencies. Run these commands in a terminal with Docker running. Windows users can substitute `py -3` for `python3`.
