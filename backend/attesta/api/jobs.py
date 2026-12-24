@@ -161,7 +161,7 @@ def malware_history(limit: int = Query(20, ge=1, le=50), offset: int = Query(0, 
         names = {m["rule"] for f in data.get("files", []) for m in f["matches"]}
         rows.append(dict(event=event.event_type, id=event.subject_id, time=event.created_at,
                          status=data.get("status"), scanned=data.get("scanned"),
-                         flagged=data.get("flagged"), errors=len(data.get("errors", [])),
+                           flagged=data.get("flagged"), reviewed=data.get("reviewed", 0), errors=len(data.get("errors", [])),
                          rules=sorted(names)[:20], sha256=data.get("sha256")))
     return rows
 
@@ -205,6 +205,7 @@ def recovery_history(limit: int = Query(20, ge=1, le=100), db: Session = Depends
         EvidenceRecord.event_type.startswith("recovery_")
     ).order_by(EvidenceRecord.sequence.desc()).limit(limit))
     return [dict(sequence=e.sequence, time=e.created_at, id=e.subject_id,
+                 source=e.payload.get("source") if e.event_type == "recovery_batch_plan" and e.payload.get("kind") == "tree" else None,
                  event=e.event_type.removeprefix("recovery_"), verified=e.payload.get("verified"))
             for e in events]
 

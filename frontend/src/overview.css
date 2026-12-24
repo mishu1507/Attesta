@@ -1,4 +1,8 @@
 .overview{display:grid;gap:16px;margin:0 0 24px;font-size:14px}
+.recovery-guide{border:1px solid var(--raised);border-radius:12px;padding:16px;margin:12px 0;overflow-wrap:anywhere;line-height:1.55}
+.recovery-guide summary{cursor:pointer;font-weight:600}
+.recovery-guide select{max-width:100%}
+.recovery-guide code{display:block;background:var(--input-bg);padding:10px;border-radius:6px;margin:8px 0;user-select:all}
 .overview>*{min-width:0;overflow-wrap:anywhere}
 .overview .ov-alert{border-left:4px solid var(--accent)}
 .overview .ov-alert[role=alert]{border-color:var(--danger)}

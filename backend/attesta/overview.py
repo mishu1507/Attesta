@@ -64,11 +64,18 @@ def overview(db):
     history = db.scalars(select(EvidenceRecord).where(EvidenceRecord.event_type == "hardening_assessment",
                                                        EvidenceRecord.sequence <= chain.total_records)
                          .order_by(EvidenceRecord.sequence.desc()).limit(12)).all() if chain.valid else []
+    protection = None
+    if chain.valid:
+        from attesta.protection import summarize
+        week = summarize(db, 7, chain.total_records)
+        if week["cycles"]:
+            protection = dict(week=week, day=summarize(db, 1, chain.total_records))
     return dict(assets=assets, unassessed=assets - assessed, verdicts=counts, jobs=running,
+                protection=protection,
                 activity=events, posture=posture(history),
                 ledger=dict(valid=chain.valid, records=chain.total_records,
                             archived_untrusted=db.scalar(select(func.count()).select_from(RevokedEvidence))),
-                malware=last("malware_scan", ["scanned", "flagged", "status", "trigger", "hash_list_entries"]),
+                malware=last("malware_scan", ["scanned", "flagged", "status", "trigger", "hash_list_entries", "reviewed"]),
                 integrity=last("integrity_check", ["counts", "status"]),
                 hardening=last("hardening_assessment", ["counts", "coverage"]),
                 drill=last("recovery_drill", ["files", "verified"]))

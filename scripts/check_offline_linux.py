@@ -106,6 +106,13 @@ with tempfile.TemporaryDirectory() as target:
     path.chmod(0o600)
     snap = recovery("snapshot", baseline)["snapshot_id"]
     assert recovery("drill", snap)["verified"]
+    worker_args = ["attesta", "--no-banner", "protect", "run", target, "--once",
+                   "--baseline", baseline, "--snapshot", snap]
+    cycle = json.loads(subprocess.check_output(worker_args))
+    assert cycle["checks"] == {"malware": "ok", "integrity": "ok", "backup": "ok"}
+    print("Verified offline protection cycle with baseline and backup drill")
+    summary = json.loads(subprocess.check_output(["attesta", "--no-banner", "protect", "summary", "--days", "7"]))
+    assert summary["cycles"] == 1 and not summary["attention"]
     path.unlink()
     batch = recovery("plan-tree", snap)["plan_id"]
     assert recovery("apply-group", batch, "--yes")["verified"]
@@ -115,6 +122,22 @@ with tempfile.TemporaryDirectory() as target:
     status = json.loads(subprocess.check_output(["attesta", "--no-banner", "status", "--json"]))
     assert status["drill"]["verified"] and status["ledger"]["valid"]
     print("Verified encrypted directory backup, drill, group recovery, rollback and status")
+with tempfile.TemporaryDirectory() as target:
+    (Path(target) / "marker").write_text("ATTESTA-YARA-SELF-TEST-01")
+    for expected in [True, False]:
+        with subprocess.Popen(["attesta", "--no-banner", "protect", "run", target, "--interval", "60"],
+                              stdout=subprocess.PIPE, text=True) as worker:
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(worker.stdout, selectors.EVENT_READ)
+                    assert selector.select(20), "Protection heartbeat timeout"
+                    entry = json.loads(worker.stdout.readline())
+                    assert entry["recurring"] and entry["notify"] is expected
+                    assert entry["alerts"] == ["malware"]
+            finally:
+                worker.terminate()
+                worker.wait(timeout=10)
+    print("Verified recurring protection restart and deduplication")
 with SessionLocal() as db:
     assert recovery_history(10, db)[0]["event"] == "batch_rollback_verified"
     assert hardening_history(10, db)[0]["id"] == report["id"]

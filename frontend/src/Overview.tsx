@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import "./overview.css";
 import Posture, {type Assessment} from "./Posture";
+import Protection, {type ProtectionReport} from "./Protection";
 
 type Result = {time:string; id:string};
 type Report = {
@@ -8,6 +9,7 @@ type Report = {
   ledger:{valid:boolean;records:number;archived_untrusted:number};
   activity:{time:string;event:string;sequence:number}[];
   posture:Assessment|null;
+  protection:ProtectionReport|null;
   malware: (Result & {flagged:number; scanned:number; status:string; trigger:string;hash_list_entries?:number}) | null;
   integrity: (Result & {status:string; counts:Record<string,number>}) | null;
   hardening: (Result & {counts:Record<string,number>}) | null;
@@ -19,7 +21,8 @@ export default function Overview({base, history, reports}: {base:string;history?
   const [error,setError] = useState(false);
   const [revision,refresh] = useState(0);
   const [loading,setLoading] = useState(true);
-  const [live,setLive] = useState(false);
+  const [live,setLive] = useState(()=>localStorage.getItem("attesta_refresh")==="on");
+  useEffect(()=>{localStorage.setItem("attesta_refresh",live?"on":"off");},[live]);
   useEffect(()=>{
     if (!live || loading) return;
     const timer = window.setInterval(()=>{if(!document.hidden) refresh(n=>n+1);},30000);
@@ -90,6 +93,7 @@ export default function Overview({base, history, reports}: {base:string;history?
       <p>No vulnerability assessments recorded yet.</p>}
     </article>
     {l.valid && data.posture && <Posture report={data.posture}/>}
+    {l.valid && <Protection report={data.protection} live={live} enableLive={()=>setLive(true)}/>}
     <article><strong>Most recent result by check</strong>
       {rows.map(([name,item,summary,attention,command])=><div key={name} className="ov-result">
         <b>{name}</b>

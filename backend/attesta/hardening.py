@@ -103,19 +103,14 @@ def run(config: list[str] = typer.Option([], "--config", help="Override a local 
     if platform.system() != "Linux":
         typer.echo("Linux required. Containers assess only their own namespace.", err=True)
         raise typer.Exit(1)
-    from attesta.service_checks import PATHS, service_checks
+    from attesta.service_checks import PATHS
     overrides = {}
     for pair in config:
         name, _, value = pair.partition("=")
         if name not in PATHS or not value or name in overrides or base_only:
             raise typer.BadParameter("Use one module=path per service. Modules: " + ", ".join(PATHS))
         overrides[name] = Path(value)
-    report = assess(Path("/"), effective_ssh())
-    if not base_only:
-        report["checks"].extend(service_checks(overrides))
-        report["profile"] = "linux-services-v3"
-        report["counts"] = dict(Counter(c["status"] for c in report["checks"]))
-        report["coverage"] = "incomplete" if report["counts"].get("unknown") else "complete"
+    report = local_report(overrides, base_only)
     with session() as db:
         append_evidence(db, event_type="hardening_assessment", subject_id=report["id"], payload=report)
         db.commit()
@@ -124,3 +119,14 @@ def run(config: list[str] = typer.Option([], "--config", help="Override a local 
         raise typer.Exit(3)
     if report["counts"].get("fail"):
         raise typer.Exit(2)
+
+
+def local_report(overrides=None, base_only=False):
+    from attesta.service_checks import service_checks
+    report = assess(Path("/"), effective_ssh())
+    if not base_only:
+        report["checks"].extend(service_checks(overrides))
+        report["profile"] = "linux-services-v3"
+        report["counts"] = dict(Counter(c["status"] for c in report["checks"]))
+        report["coverage"] = "incomplete" if report["counts"].get("unknown") else "complete"
+    return report

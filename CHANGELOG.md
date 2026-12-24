@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added recurring local protection cycles, maintenance windows, persistent alert deduplication, desktop notification preferences and rolling summaries.
+- Added guided recovery, expiring false-positive reviews, scan budgets and an offline YARA catalogue with two additional heuristics.
+
 - Expanded the default Linux profile from 47 to 59 checks and added local SHA-256 matching to scans and monitoring.
 - Added pass rate, coverage, comparable run history, filters, JSON export, evidence timeline and read-only quarantine review.
 

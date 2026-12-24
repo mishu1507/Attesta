@@ -23,6 +23,7 @@ INCLUDE_FILES = [
     "CODE_OF_CONDUCT.md",
     "docs/dashboard.png",
     "docs/hardening.png",
+    "docs/protection.png",
     "docs/operations.md",
     "docs/manual.md",
     "docker-compose.yml",

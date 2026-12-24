@@ -37,6 +37,8 @@ Run `python3 scripts/start.py uninstall --demo` to remove the demo containers an
 | --- | --- |
 | Install locally without Docker, repair or upgrade | [Installation and operations](docs/operations.md) |
 | Check files with YARA and local SHA-256 lists or review quarantine | [Local malware assessment](docs/manual.md#local-yara-assessment) |
+| Schedule offline checks, service monitoring and backup drills | [Continuous protection](docs/manual.md#continuous-protection) |
+| Rehearse a restore and review the plan | [Guided recovery](docs/manual.md#guided-recovery) |
 | Review 59 Linux checks and compare recent assessments | [Hardening dashboard](docs/manual.md#linux-hardening-assessments) |
 | Track file changes and rehearse a restore | [Integrity and recovery](docs/manual.md#file-integrity-and-local-recovery) |
 | Export findings and verify local readiness | [Reports and deployment](docs/manual.md#first-run-reports-and-deployment-checks) |

@@ -1,12 +1,9 @@
 import { useEffect, useState } from "react";
+import RecoveryGuide, {type RecoveryEvent} from "./RecoveryGuide";
 
 type FileEvent = {
   id: string; event: string; time: string; scanned: number; flagged: number;
-  status: string; errors: number; rules: string[]; sha256?: string;
-};
-
-type RecoveryEvent = {
-  sequence: number; time: string; id: string; event: string; verified: boolean | null;
+  status: string; errors: number; rules: string[]; sha256?: string; reviewed?:number;
 };
 
 type IntegrityEvent = {
@@ -115,6 +112,7 @@ export default function History({base, canQueue}: {base: string; canQueue: boole
       {row.errors > 0 && <strong>{row.errors} unreadable or excluded entries</strong>}
     </article>)}
     <h3>Recovery activity</h3>
+    <RecoveryGuide events={recovery}/>
     {!recovery.length && <p>Back up approved files locally with <code>attesta recovery backup BASELINE_ID RELATIVE_PATH</code>.</p>}
     {recovery.map(row => <article key={row.sequence} style={{padding: "10px 0", borderBottom: "1px solid #8798ab55", overflowWrap: "anywhere"}}>
       <strong>{row.event === "plan" ? "Preview only" : row.event.split("_").join(" ")}</strong>
@@ -156,7 +154,7 @@ export default function History({base, canQueue}: {base: string; canQueue: boole
       {fileEvents.map(event => <article key={event.event + event.id} style={{padding: "12px 0", borderBottom: "1px solid #8798ab55", overflowWrap: "anywhere"}}>
         <strong>{event.event === "malware_scan" ? "File scan" : event.event === "malware_restored" ? "Restored" : "Quarantined"}</strong>
         {" · "}{new Date(event.time).toLocaleString()} · <code>{event.id}</code>
-        {event.status && <div>{event.status} · {event.scanned} scanned · {event.flagged} flagged · {event.errors} errors</div>}
+        {event.status && <div>{event.status} · {event.scanned} scanned · {event.flagged} flagged · {event.reviewed||0} reviewed at scan time · {event.errors} errors</div>}
         {event.rules.length > 0 && <div>{event.rules.join(", ")}</div>}
         {event.sha256 && <code>SHA-256 {event.sha256}</code>}
       </article>)}

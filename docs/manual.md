@@ -138,12 +138,38 @@ The scanner checks the same bytes it hashes with SHA-256. It limits each file to
 each YARA match call to five seconds and traversal to 10,000 entries. Links and vault contents
 are excluded and reported. It does not decompress archives or inspect process memory.
 
-The built-in rules cover two test markers plus PHP, Office autorun text, encoded script and ransom note heuristics. A match can be a false
+The built-in rules cover two test markers plus PHP, Office autorun text, encoded script, ransom notes,
+possible mining configuration and fake support page heuristics. A match can be a false
 positive, and no match does not establish safety. Add a reviewed local YARA file with
 `--rules` to extend coverage. Includes are disabled. Keep rules outside the scan target.
 Reports include SHA-256 hashes, paths, rule names and descriptions. Protect the ledger
 and allow for its growth. The dashboard shows recent summaries under **Scan history**
 when the CLI and API share a database and signing identity.
+
+### Rules, resource limits and review
+
+Run `attesta malware catalog` to see the compiled identifiers, severity, guidance and rules fingerprint.
+Use the same optional `--rules FILE` as your scan. The nine starter rules include two self-tests.
+The mining and support-page checks use local text indicators. Legitimate mining, documentation
+or training pages can match. Review provenance and business context. No third-party rule pack is bundled.
+
+Use `--budget-seconds 120 --max-entries 2000` with scan or monitor to limit work per pass.
+The time limit is checked between entries. File reads and an ongoing rule evaluation can exceed
+it. Reaching either limit records incomplete coverage. Ctrl+C stops a foreground job.
+An interrupted scan may have no completed report.
+
+After confirming a suspected false positive, record a local review. Use a short reason without secrets.
+
+```sh
+attesta malware review SCAN_ID PATH --reason "Reviewed training sample" --hours 24
+attesta malware review SCAN_ID PATH --reason "Reopen review" --hours 0
+```
+
+The second command revokes the review. Reviews last at most 720 hours. They apply to the exact
+path, bytes, rule matches, YARA fingerprint and optional hash-list fingerprint. Content changes,
+policy changes or expiry require fresh review. Every scan still runs and reports each detection,
+including its original exit status. Only repeat protection notifications are excluded.
+Review reasons stay in local evidence. Scan history displays the reviewed count at scan time.
 
 ### Continuous monitoring and scheduled scans
 
@@ -195,7 +221,66 @@ rules and atomically replaces the installed bundle. Invalid updates leave the la
 in place. Rechecks use the new rules on the full tree. The installed bundle is verified on load.
 Use one updater per active file. Attesta does not fetch public signatures or provide a hosted feed.
 
-### Linux hardening assessments
+## Continuous protection
+
+Run from the same private working directory as the dashboard. Use an account with read access to
+the target. Keep the database, vault, hash lists and keys outside that directory. Start with one
+cycle before enabling a recurring worker.
+
+```sh
+attesta --no-banner protect run /srv/site --once
+attesta --no-banner protect run /srv/site --baseline BASELINE_ID --snapshot SNAPSHOT_ID --hardening --service nginx --interval 3600 --budget 300 --quiet-utc 22-6
+attesta --no-banner protect summary --days 1
+attesta --no-banner protect summary --days 7
+```
+
+Replace IDs with approved records. Omit optional checks that do not apply. The worker scans the
+specified directory with local YARA rules and an optional `--hashes FILE`. A baseline checks its
+own approved tree. A snapshot triggers a temporary restore and hash verification. Linux hardening
+uses the local profile. Repeat `--service` for supported systemd services. The worker never starts,
+stops, patches or quarantines anything. Baseline comparison and backup drills are independent
+of the scan budget. Verify disk space for temporary restores and regular signed records.
+
+| Environment | Coverage |
+| --- | --- |
+| Local Windows or Linux CLI | File scans, integrity checks, snapshot drills, local summaries |
+| Linux host | Optional local hardening, systemd service health and background unit |
+| Container | Mounted files and container namespace only. Systemd may be unavailable |
+| Browser | Guided recovery, evidence history and optional local alerts |
+
+Use one worker per installation. It runs immediately and waits 60 to 86,400 seconds between
+completed cycles. The default is one hour. `--budget` is the malware scan budget in seconds.
+The separate real-time monitors above remain available. A one-time cycle exits 0 for no active
+issues, 2 for review, 3 for incomplete coverage and 1 for an operational error.
+
+Quiet hours use a UTC start hour inclusive and end hour exclusive. Checks continue.
+Unchanged alert sets are deduplicated across restarts. A new unresolved alert during quiet hours
+is eligible on the next cycle outside the window. Summary counts represent recorded cycles and
+new alert decisions, not delivery receipts. Check the service logs if no cycle completes.
+
+In **Overview**, select **24 hours** or **7 days**. Desktop alerts require browser permission,
+a secure context or localhost, and the visible overview with refresh enabled. Preferences stay
+in the browser. The newest cycle must be less than two minutes old for a desktop notification.
+An overdue indication is based on the last recurring cycle and the browser clock. It does not
+replace a service supervisor. Older cycles remain in the ledger.
+
+![Local protection status with a synthetic finding](protection.png)
+
+The optional [systemd unit](../scripts/systemd/attesta-protect.service) uses an unprivileged user,
+local sockets, resource limits and restart on failure. Review paths and create the service account,
+working directory and local installation before enabling it. Check access with the service account
+first. Keep the same protected state directory for all commands. Install only on an authorized host.
+
+## Guided recovery
+
+Open **Scan history → Guided recovery**. Choose a recent unexpired snapshot, verify the original
+identity and run the displayed drill locally. Refresh after each command. A verified drill enables
+the preview step. If a changed-file plan exists, compare its ID, file list and backups in the
+terminal before using the confirmation command. Stop on mismatches, failures or incomplete attempts.
+The guide reads recent history only. It never executes a restore. Use the CLI for older records,
+rollback and detailed output.
+
+## Linux hardening assessments
 
 Run `attesta --no-banner hardening assess` directly on a Linux host to evaluate that
 environment. The default profile `linux-services-v3` contains 59 checks. Use `--base-only` for the original
