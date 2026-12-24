@@ -43,6 +43,51 @@ def pair(tmp_path, monkeypatch):
         engine.dispose()
 
 
+def test_fleet_batches_and_gate(pair, tmp_path, monkeypatch):
+    import json
+    from contextlib import nullcontext
+    from typer.testing import CliRunner
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    hub, envelope, key = pair
+    monkeypatch.setattr(fleet, "session", lambda: nullcontext(hub))
+    runner = CliRunner()
+
+    def run(*args, code=0):
+        result = runner.invoke(fleet.app, list(args))
+        hub.rollback()
+        assert result.exit_code == code, (result.output, result.exception)
+        return result.output
+
+    path = tmp_path / "list.jsonl"
+    entries = [dict(name=f"east-{i}", group="api", environment="stage",
+                    public=Ed25519PrivateKey.generate().public_key().public_bytes_raw().hex())
+               for i in range(2)]
+    path.write_text("\n".join(map(json.dumps, entries)))
+    assert not json.loads(run("enroll-batch", str(path)))["applied"]
+    assert len(fleet.dashboard(hub)["servers"]) == 1
+    run("enroll-batch", str(path), "--apply")
+    assert len(fleet.dashboard(hub)["servers"]) == 3
+    run("status", "--gate", "--group", "absent", code=3)
+    run("status", "--gate", code=3)
+    raw = envelope.model_dump_json().encode()
+    with pytest.raises(ValueError, match="Duplicate"):
+        fleet.accept_many(hub, [raw, raw])
+    hub.rollback()
+    assert all(r["status"] == "waiting" for r in fleet.dashboard(hub)["servers"])
+    path.write_bytes(raw)
+    run("import-batch", str(path))
+    run("move", "west-01", "new", "test")
+    run("status", "--require-recurring", "--group", "new")
+    envelope.report.sequence += 1
+    envelope.report.recurring = False
+    envelope.signature = key.sign(envelope.report.message()).hex()
+    fleet.accept(hub, envelope.model_dump_json().encode())
+    assert "one-time" in run("status", "--require-recurring", "--group", "new", code=3)
+    run("revoke", "west-01")
+    run("status", "--gate", "--group", "new", code=3)
+
+
 def test_fleet_enrollment_and_replay(pair):
     hub, envelope, key = pair
     assert fleet.dashboard(hub)["servers"][0]["status"] == "waiting"

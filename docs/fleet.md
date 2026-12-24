@@ -82,6 +82,56 @@ To retire a server, run `attesta fleet revoke web-01` on the hub. This permanent
 name and key in this ledger. Retain the old history. For a replacement, verify a fresh identity
 and enroll a new name. Revoke its transport certificate through your own CA as appropriate.
 
+## Bulk operations on the hub
+
+Prepare a trusted JSON Lines file with one object per line. Replace PUBLIC_HEX with the
+64 lowercase hexadecimal characters from that node. Limit each line to 1,024 bytes.
+
+```json
+{"name":"web-02","public":"PUBLIC_HEX","group":"web","environment":"stage"}
+```
+
+Preview first. Verify every fingerprint independently and keep the reviewed file private
+and unchanged until applying. The second command reads the file again.
+
+```sh
+attesta fleet enroll-batch inventory.jsonl
+attesta fleet enroll-batch inventory.jsonl --apply
+attesta fleet import-batch web-01.json web-02.json
+attesta fleet move web-02 web production
+attesta fleet status --environment production --gate --require-recurring
+```
+
+Each batch accepts up to 500 entries in one transaction. Duplicate enrollments or invalid
+reports abort the batch. Supply reports in increasing sequence order for each server.
+Moving a server retains its identity and history. The destination policy immediately
+evaluates the latest observation, even if it predates the move. Upgrade all readers before
+moving members because older versions ignore move events.
+
+The gate ignores revoked members and exits 3 for an empty active selection or any status
+other than current. Adding `--require-recurring` also rejects one-time observations and
+implies the gate. Exit 0 means the selected active members passed. Check the exit code
+before interpreting the JSON, since verification and database errors also fail the command.
+
+## Reliability drills
+
+With the project installed, run from the source directory on a disposable test machine.
+
+```sh
+python scripts/check_endurance.py --assets 100000 --nodes 55 --max-cycle-seconds 15
+python scripts/check_endurance.py --nodes 10 --seconds 259200
+```
+
+The first profile exercises 13 cycles, including history rollover. The second requests
+a 72-hour soak with up to 60 seconds between cycles. Each uses temporary SQLite storage,
+paused asset rows and synthetic signers. A child exits before committing an evidence write.
+A connection-local page limit then forces a database-full error. The drill reopens the
+database, verifies committed state, submits signed batches and checks the dashboard model.
+It prints JSON timing and size measurements. A cycle includes signing, importing and reading
+the fleet. Full ledger verification costs grow with history. Monitor disk space and timings
+on long runs. The default cycle limit is 120 seconds. These exercises do not measure browser
+concurrency, live host scanning or PostgreSQL throughput.
+
 ## Optional mutual TLS
 
 Run the listener separately from the dashboard. Use an organization-controlled CA, a server

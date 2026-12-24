@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added batch enrollment and report imports, fleet group moves and automation health checks.
+- Added isolated SQLite recovery, capacity and fleet endurance tests, including an offline low-memory CI run.
+
 - Added recurring worker status and signed daily and weekly protection summaries.
 - Added server enrollment, revocation, signed group policies, offline reports and an optional mutual-TLS listener.
 - Added the Fleet dashboard with history, freshness checks, environment filters and JSON export.

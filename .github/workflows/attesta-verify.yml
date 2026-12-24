@@ -20,6 +20,9 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pip check
       - run: python -m pytest -q
+      - name: Exercise fleet history, interrupted writes and database capacity
+        run: python scripts/check_endurance.py --assets 100000 --nodes 55 --max-cycle-seconds 15
+        timeout-minutes: 5
       - uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -50,6 +53,7 @@ jobs:
           docker compose exec -T api python - < scripts/check_demo.py
           python scripts/check_restore.py --project attesta
           docker run --rm --network none -i "$(docker compose images -q api)" python - < scripts/check_offline_linux.py
+          docker run --rm --network none --memory 256m --memory-swap 256m -i "$(docker compose images -q api)" python - < scripts/check_endurance.py
           docker compose down
           docker tag attesta-api:latest attesta-demo-api:latest
           docker tag attesta-frontend:latest attesta-demo-frontend:latest

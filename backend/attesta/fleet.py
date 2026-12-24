@@ -108,7 +108,7 @@ def state(db, writing=False):
     last = head(db, writing)
     members, policies = {}, {}
     events = db.scalars(select(EvidenceRecord).where(EvidenceRecord.sequence <= last,
-        EvidenceRecord.event_type.in_(["fleet_enroll", "fleet_revoke", "fleet_policy", "fleet_report"]))
+        EvidenceRecord.event_type.in_(["fleet_enroll", "fleet_move", "fleet_revoke", "fleet_policy", "fleet_report"]))
         .order_by(EvidenceRecord.sequence).execution_options(yield_per=100))
     for row in events:
         name, data = row.subject_id, row.payload
@@ -116,6 +116,8 @@ def state(db, writing=False):
             members[name] = dict(**data, revoked=False, history=[])
         elif row.event_type == "fleet_revoke":
             members[name]["revoked"] = True
+        elif row.event_type == "fleet_move":
+            members[name].update(data)
         elif row.event_type == "fleet_policy":
             policies[(data["environment"], data["group"])] = dict(**data, revision=row.sequence)
         elif name in members:
@@ -130,17 +132,38 @@ def save(db, kind, name, data):
     db.commit()
 
 
-def enroll(db, name, public, group, environment):
-    label(name)
-    if not re.fullmatch("[0-9a-f]{64}", public):
-        raise ValueError("Expected a raw Ed25519 public key in lowercase hex")
-    key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(public))
-    require_trusted(key)
+class Enrollment(Strict):
+    name: str = Field(pattern=LABEL)
+    public: str = Field(pattern="^[0-9a-f]{64}$")
+    group: str = Field(pattern=LABEL)
+    environment: str = Field(pattern=LABEL)
+
+
+def enroll_many(db, entries, preview=False):
     members, _ = state(db, True)
-    if name in members or any(m["public"] == public for m in members.values()):
-        raise ValueError("Name or key previously enrolled. Use a fresh identity and name.")
-    save(db, "enroll", name, dict(public=public, group=label(group), environment=label(environment)))
-    return dict(name=name, fingerprint=fingerprint(key))
+    names = set(members)
+    keys = {m["public"] for m in members.values()}
+    results = []
+    for entry in entries:
+        key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(entry.public))
+        require_trusted(key)
+        if entry.name in names or entry.public in keys:
+            raise ValueError("Name or key previously enrolled. Use a fresh identity and name.")
+        names.add(entry.name)
+        keys.add(entry.public)
+        results.append(dict(name=entry.name, fingerprint=fingerprint(key),
+                            group=entry.group, environment=entry.environment))
+    if not preview:
+        for entry in entries:
+            append_evidence(db, event_type="fleet_enroll", subject_id=entry.name,
+                            payload=entry.model_dump(exclude={"name"}))
+        db.commit()
+    return results
+
+
+def enroll(db, name, public, group, environment):
+    entry = Enrollment(name=name, public=public, group=group, environment=environment)
+    return enroll_many(db, [entry])[0]
 
 
 def prepare(db, name):
@@ -158,16 +181,37 @@ def prepare(db, name):
 
 
 def accept(db, raw):
+    return accept_many(db, [raw])[0]
+
+
+def accept_many(db, reports):
+    envelopes = [decode_report(raw) for raw in reports]
+    members, _ = state(db, True)
+    for envelope in envelopes:
+        verify_report(members, envelope)
+        report = envelope.report
+        members[report.name]["history"].append(report.model_dump())
+    for envelope in envelopes:
+        append_evidence(db, event_type="fleet_report", subject_id=envelope.report.name,
+                        payload=envelope.model_dump())
+    db.commit()
+    return [dict(accepted=e.report.name, sequence=e.report.sequence) for e in envelopes]
+
+
+def decode_report(raw):
     if len(raw) > LIMIT:
         raise ValueError("Oversized report")
     try:
         envelope = Envelope.model_validate_json(raw)
     except ValueError:
         raise ValueError("Invalid fleet envelope") from None
+    return envelope
+
+
+def verify_report(members, envelope):
     report = envelope.report
     if not -120 <= time.time() - report.completed <= 86400:
         raise ValueError("Report outside the permitted time window")
-    members, _ = state(db, True)
     member = members.get(report.name)
     if not member or member["revoked"]:
         raise ValueError("No active enrollment")
@@ -181,8 +225,6 @@ def accept(db, raw):
         latest = member["history"][-1]
         if report.sequence <= latest["sequence"] or report.completed < latest["completed"]:
             raise ValueError("Duplicate or out-of-order report")
-    save(db, "report", report.name, envelope.model_dump())
-    return dict(accepted=report.name, sequence=report.sequence)
 
 
 def dashboard(db):
@@ -226,6 +268,45 @@ def register(name: str, public: str, group: str = "default", environment: str = 
     """Register a public key obtained through a trusted channel on the hub."""
     with session() as db:
         output(enroll(db, name, public, group, environment))
+
+
+@app.command("enroll-batch")
+def enroll_batch(source: Path, apply: bool = False):
+    """Preview a trusted JSON Lines inventory. Use --apply after verifying fingerprints."""
+    with session() as db:
+        entries = []
+        with source.open("rb") as stream:
+            while line := stream.readline(1025):
+                if len(line) > 1024 or len(entries) >= 500:
+                    raise ValueError("Limit 500 lines of 1024 bytes each")
+                try:
+                    entries.append(Enrollment.model_validate_json(line))
+                except ValueError:
+                    raise ValueError(f"Invalid inventory line {len(entries)+1}") from None
+        if not entries:
+            raise ValueError("Empty inventory")
+        output(dict(applied=apply, servers=enroll_many(db, entries, preview=not apply)))
+
+
+@app.command("import-batch")
+def import_batch(sources: list[Path]):
+    """Accept up to 500 signed files in order, as one transaction."""
+    with session() as db:
+        if not 1 <= len(sources) <= 500:
+            raise ValueError("Expected 1 to 500 reports")
+        output(accept_many(db, (bounded_read(path) for path in sources)))
+
+
+@app.command("move")
+def move(name: str, group: str, environment: str):
+    """Reassign an active member while preserving identity and report history."""
+    with session() as db:
+        members, _ = state(db, True)
+        if name not in members or members[name]["revoked"]:
+            raise ValueError("No active enrollment")
+        scope = dict(group=label(group), environment=label(environment))
+        save(db, "move", name, scope)
+        output(dict(name=name, **scope))
 
 
 @app.command("revoke")
@@ -315,11 +396,23 @@ def import_report(source: Path):
 
 
 @app.command("status")
-def status(group: str = "", environment: str = ""):
+def status(group: str = "", environment: str = "", gate: bool = False,
+           require_recurring: bool = False):
+    """Use --gate to fail on unhealthy or empty active selections."""
     with session() as db:
         rows = dashboard(db)["servers"]
-        output([row for row in rows if (not group or row["group"] == group)
-                and (not environment or row["environment"] == environment)])
+        selected = [row for row in rows if (not group or row["group"] == group)
+                    and (not environment or row["environment"] == environment)]
+        if not (gate or require_recurring):
+            output(selected)
+            return
+        active = [r for r in selected if r["status"] != "revoked"]
+        issues = {r["name"]: r["status"] if r["status"] != "current" else "one-time"
+                  for r in active if r["status"] != "current" or
+                  (require_recurring and not r["history"][-1]["recurring"])}
+        output(dict(active=len(active), issues=issues))
+        if not active or issues:
+            raise typer.Exit(3)
 
 
 def receiver():
