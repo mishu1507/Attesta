@@ -9,6 +9,23 @@ Self-hosted · Local credentials · **No external API key required**
 
 > **Upgrading an older installation?** A retired signing key and database remain in Git history. Read the [incident and rotation instructions](docs/manual.md#required-action-for-older-installations) before starting an existing deployment.
 
+## Can a server return 200 and still be misconfigured?
+
+[Watch Attesta catch and repair a missing HTTP header](docs/server-demo.mp4)
+
+After [local installation](docs/tour.md#install-locally), run this from the checkout
+with the Attesta environment active.
+
+```sh
+python scripts/server_demo.py
+```
+
+The demo starts a temporary loopback web server. The page stays up while a cache
+setting goes missing. Attesta detects the edit, restores the file and checks the
+baseline. A second HTTP request confirms the header is back. Then a file watcher
+catches a harmless YARA test marker. The final example compares two synthetic
+Livewire snapshots for an RCE advisory. No vulnerable app is installed.
+
 ## Terminal and web dashboard
 
 [Watch the CLI and dashboard walkthrough](docs/attesta-tour.mp4) · [Follow along on Windows, Linux or macOS](docs/tour.md)

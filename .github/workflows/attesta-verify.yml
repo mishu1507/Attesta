@@ -45,6 +45,7 @@ jobs:
           python -m pip wheel --no-deps . -w "$RUNNER_TEMP/wheels"
           python -m pip install --no-deps --force-reinstall "$RUNNER_TEMP"/wheels/attesta-*.whl
           python scripts/check_onboarding.py
+          python scripts/server_demo.py
       - name: Prepare isolated dependency auditor
         run: |
           python -m venv "$RUNNER_TEMP/auditor"

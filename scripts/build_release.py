@@ -30,6 +30,7 @@ INCLUDE_FILES = [
     "docs/manual.md",
     "docs/tour.md",
     "docs/attesta-tour.mp4",
+    "docs/server-demo.mp4",
     "docker-compose.yml",
     "Dockerfile.backend",
     "Dockerfile.frontend",
