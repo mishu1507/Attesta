@@ -1,11 +1,13 @@
 [build-system]
-requires = ["setuptools>=69.0", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "attesta"
 version = "0.1.0"
 description = "Advisory-to-evidence security verification: prove vulnerabilities are closed on every host."
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -48,5 +50,7 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["backend/tests"]
 
 [tool.setuptools.data-files]
+"share/attesta/dashboard" = ["frontend/dist/*.html"]
+"share/attesta/dashboard/assets" = ["frontend/dist/assets/*"]
 "share/attesta/rules" = ["rules/*.yaml"]
 "share/attesta/rules/fixtures" = ["rules/fixtures/*.yaml"]

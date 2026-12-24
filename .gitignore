@@ -1,4 +1,6 @@
 __pycache__/
+/build/
+/pip/cache/
 *.py[cod]
 *.egg-info/
 .pytest_cache/

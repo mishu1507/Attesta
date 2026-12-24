@@ -88,14 +88,35 @@ def ui(host: str = "127.0.0.1", port: int = 8000) -> None:
     uvicorn.run("attesta.api.app:app", host=host, port=port, reload=False)
 
 
+@app.command("dashboard")
+def dashboard(port: int = typer.Option(8080, min=1, max=65535)) -> None:
+    """Run the packaged React dashboard and API together on loopback."""
+    import sys
+    from fastapi.staticfiles import StaticFiles
+    from attesta.api.app import app as api
+
+    ui_dir = Path(sys.prefix) / "share" / "attesta" / "dashboard"
+    if not (ui_dir / "index.html").is_file():
+        typer.echo("Dashboard missing. Build frontend with npm ci and npm run build before "
+                   "installing Attesta, or use Docker Compose.", err=True)
+        raise typer.Exit(1)
+    initialize()
+    api.mount("/", StaticFiles(directory=ui_dir, html=True), name="dashboard")
+    typer.echo(f"Open http://127.0.0.1:{port}/ as admin. Stop with Ctrl+C.")
+    uvicorn.run(api, host="127.0.0.1", port=port)
+
+
 @app.command("demo")
-def demo(host: str = "127.0.0.1", port: int = 8000) -> None:
-    """Seed the 5-host demo scenario and launch Attesta immediately."""
+def demo(host: str = "127.0.0.1", port: int = 8000,
+         once: bool = typer.Option(False, "--once", help="Seed and exit without starting a server.")) -> None:
+    """Load five synthetic hosts into an empty installation."""
     from attesta.api.app import seed_demo
     from fastapi import HTTPException
-    from attesta.db import SessionLocal, init_db
+    from attesta.db import SessionLocal
 
-    init_db()
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise typer.BadParameter("The demo requires a loopback address")
+    initialize()
     with SessionLocal() as db:
         try:
             res = seed_demo(db)
@@ -103,6 +124,8 @@ def demo(host: str = "127.0.0.1", port: int = 8000) -> None:
             typer.echo(error.detail, err=True)
             raise typer.Exit(1) from error
     console.print(f"[green]Demo seeded:[/green] {res['summary']}")
+    if once:
+        return
     console.print(f"Open Swagger UI at http://{host}:{port}/docs")
     uvicorn.run("attesta.api.app:app", host=host, port=port, reload=False)
 
@@ -197,6 +220,7 @@ def initialize():
     doctor(False)
 
 
+@app.command("check")
 @app.command("doctor")
 def doctor(as_json: bool = typer.Option(False, "--json")):
     """Check local storage, rules, YARA and the signed ledger without online services."""

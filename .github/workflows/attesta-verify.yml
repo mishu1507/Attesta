@@ -25,6 +25,11 @@ jobs:
           node-version: "22"
       - run: npm ci && npm audit --audit-level=high && npm run build
         working-directory: frontend
+      - name: Test installed CLI and bundled dashboard
+        run: |
+          python -m pip wheel --no-deps . -w "$RUNNER_TEMP/wheels"
+          python -m pip install --no-deps --force-reinstall "$RUNNER_TEMP"/wheels/attesta-*.whl
+          python scripts/check_onboarding.py
       - name: Prepare isolated dependency auditor
         run: |
           python -m venv "$RUNNER_TEMP/auditor"
@@ -46,6 +51,12 @@ jobs:
           python scripts/check_restore.py --project attesta
           docker run --rm --network none -i "$(docker compose images -q api)" python - < scripts/check_offline_linux.py
           docker compose down
+          docker tag attesta-api:latest attesta-demo-api:latest
+          docker tag attesta-frontend:latest attesta-demo-frontend:latest
+          python scripts/start.py --demo
+          python scripts/start.py --demo
+          python scripts/start.py check --demo
+          python scripts/start.py uninstall --demo
       - name: Test Attesta YAML rules
         run: |
           attesta --no-banner rule test rules/nginx-mp4-rce.yaml
@@ -55,3 +66,14 @@ jobs:
           if [ -f composer.lock ]; then
             attesta --no-banner scan rules/laravel-livewire-rce.yaml --repo .
           fi
+      - name: Save tested installation files
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: attesta-preview
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            dist/attesta-bundle.zip
+            dist/attesta-bundle.zip.sha256
+            ${{ runner.temp }}/wheels/attesta-*.whl
