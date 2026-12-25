@@ -155,6 +155,89 @@ def local_role(role: str, disable: bool = False) -> None:
     console.print(str(path.resolve()), markup=False)
 
 
+def print_digest(data):
+    typer.echo(f"Daily health · {data['samples']} samples · {data['recovered']} recoveries")
+    if data["stale"]:
+        typer.echo("No recent watcher sample. Check attesta health --watch 300.")
+    for item in data["issues"]:
+        typer.echo(f"{item['severity'].upper()} {item['name']}  {item['detail']}  {item['action']}")
+    for name, count in data["recurring"].items():
+        typer.echo(f"Recurring: {name} opened {count} times. Check for a repeating cause.")
+    for trend in data["trends"]:
+        typer.echo(f"{trend['name']} {trend['first']}% to {trend['latest']}%")
+    if data["silences"]:
+        typer.echo("Active silences: " + ", ".join(data["silences"]))
+
+
+@app.command("digest")
+def daily_digest(as_json: bool = typer.Option(False, "--json")):
+    """Summarize the last 24 hourly buckets from the health watcher."""
+    from attesta.alerts import digest
+    from attesta.malware.commands import session, output
+    with session() as db:
+        data = digest(db)
+    if as_json:
+        output(data)
+    else:
+        print_digest(data)
+
+
+@app.command("silence")
+def silence_alerts(check: str, minutes: int = typer.Option(..., min=0, max=1440)):
+    """Pause routine alerts for CHECK or all. Use zero minutes to resume."""
+    from attesta.alerts import silence
+    from attesta.malware.commands import session, output
+    with session() as db:
+        output({"expires_unix": silence(db, check, minutes)})
+
+
+@app.command("health")
+def health_command(path: Path = typer.Option(Path("."), "--path"),
+                   disk_limit: int = typer.Option(90, min=1, max=100),
+                   memory_floor: int = typer.Option(10, min=0, max=100),
+                   inode_limit: int = typer.Option(90, min=1, max=100),
+                   extra: list[Path] = typer.Option([], "--also"),
+                   service: list[str] = typer.Option([], "--service"),
+                   required: list[str] = typer.Option([], "--require"),
+                   watch: int | None = typer.Option(None, "--watch", min=30, max=86400),
+                   confirm: int = typer.Option(2, min=1, max=10),
+                   as_json: bool = typer.Option(False, "--json")):
+    """Check local health once or emit grouped changes with --watch SECONDS."""
+    import time
+    from attesta.health import health, watch_events
+    from attesta.protection import fingerprint
+    from attesta.recovery_sets import SERVICES
+    from attesta.malware.commands import session, output
+    if set(service) - SERVICES:
+        raise typer.BadParameter("Unsupported service. Choose from " + ", ".join(sorted(SERVICES)))
+    if set(required) - {"malware", "integrity", "hardening", "backup"}:
+        raise typer.BadParameter("Require malware, integrity, hardening or backup")
+    profile = fingerprint([[str(p.absolute()) for p in [path, *extra]], disk_limit, memory_floor,
+                           inode_limit, sorted(set(service)), sorted(set(required)), confirm, watch])
+    while True:
+        with session() as db:
+            result = health(db, path, disk_limit, memory_floor, services=service, required=required,
+                            inode_limit=inode_limit, extra_paths=extra)
+            changes = watch_events(db, profile, result, confirm, watch) if watch else None
+        if not watch or changes or "digest" in result:
+            if as_json:
+                output(result if not watch else dict(checked_at=result["checked_at"], changes=changes,
+                                                     digest=result.get("digest")))
+            else:
+                if watch:
+                    typer.echo(result["checked_at"])
+                if "digest" in result:
+                    print_digest(result["digest"])
+                for item in changes if watch else result["checks"]:
+                    label = "recovered" if item.get("event") == "recovered" else item["severity"]
+                    typer.echo(f"{label.upper():9} {item['name']}  {item['detail']}")
+                    if item["action"]:
+                        typer.echo("          " + item["action"])
+        if not watch:
+            raise typer.Exit({"ok": 0, "review": 2, "unknown": 3}[result["status"]])
+        time.sleep(watch)
+
+
 @app.command("status")
 def local_status(as_json: bool = typer.Option(False, "--json")):
     """Summarize local assessments and verify the evidence ledger."""

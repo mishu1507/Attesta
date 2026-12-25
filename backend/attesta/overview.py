@@ -71,7 +71,9 @@ def overview(db):
         worker = worker_status(db, chain.total_records)
         if week["cycles"] or worker:
             protection = dict(week=week, day=summarize(db, 1, chain.total_records), worker=worker)
+    from attesta.alerts import digest
     return dict(assets=assets, unassessed=assets - assessed, verdicts=counts, jobs=running,
+                health_digest=digest(db),
                 protection=protection,
                 activity=events, posture=posture(history),
                 ledger=dict(valid=chain.valid, records=chain.total_records,

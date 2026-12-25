@@ -25,6 +25,13 @@ class VerdictState(StrEnum):
     UNKNOWN = "unknown"
 
 
+class HealthWatchState(Base):
+    """Local notification bookkeeping. Never used to assess or authorize a check."""
+    __tablename__ = "health_watch_state"
+    profile: Mapped[str] = mapped_column(String(64), primary_key=True)
+    observations: Mapped[dict] = mapped_column(JSON)
+
+
 class AssetType(StrEnum):
     HOST = "host"
     REPO = "repo"

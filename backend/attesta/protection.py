@@ -189,7 +189,11 @@ def cycle(db, target, *, baseline=None, snapshot=None, services=(), linux=False,
                          EvidenceRecord.subject_id == scope).order_by(EvidenceRecord.sequence.desc()).limit(1))
     signature = fingerprint(signals)
     same = bool(previous and previous.payload["signature"] == signature and previous.payload["announced"])
-    notify = bool(alerts and not muted and not same)
+    from attesta.alerts import windows
+    silences = windows(db, int(now.timestamp()))
+    eligible = any(name == "malware" and checks[name] == "review"
+                   or ("all" not in silences and name not in silences) for name in alerts)
+    notify = bool(eligible and not muted and not same)
     result = dict(id=uuid4().hex, completed=now.isoformat(), interval=interval, recurring=recurring, checks=checks, metrics=metrics,
                   alerts=alerts, incomplete=incomplete, signature=signature, quiet=muted,
                   notify=notify, announced=notify or same)

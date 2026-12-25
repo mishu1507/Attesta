@@ -27,6 +27,71 @@ Sign in at http://127.0.0.1:8080/ as admin. Read credentials privately with `doc
 3. Image rollback requires compatible database and Compose versions. It cannot reverse migrations or restore deleted records. For incompatible versions use the corresponding source revision and matched backup in an isolated recovery environment.
 4. For a failed start, check `docker compose -p attesta-local ps` and `docker compose -p attesta-local logs --tail 50 api`. Redact private data before sharing diagnostics. Check port availability and Docker disk space. Avoid deleting volumes or generating replacement keys as a troubleshooting shortcut.
 
+## Quiet health monitoring
+
+Run from the protection worker's private state directory. Start with a one-time
+`attesta health` to see current issues. Run one watcher per installation. For example,
+on a systemd server running nginx with recurring backup and integrity checks, use
+
+```sh
+attesta --no-banner health --watch 300 --path /var --also /srv --service nginx --require integrity --require backup --json
+```
+
+- The first healthy sample produces no output. Each poll groups eligible transitions into
+  one update. JSON lines contain the check time, changes, suggested actions and
+  previous status. A recovery means the check returned to OK. It does not imply
+  that Attesta changed the system.
+- Disk, inode, Linux memory and live service checks require two consecutive readings
+  by default for both alerts and recoveries. Use `--confirm 3` for three samples.
+  The default disk and inode thresholds are 90 percent. Set `--inode-limit` to adjust
+  the latter. Filesystems without inode accounting skip that measurement.
+- Evidence verification, missed heartbeats, missing required coverage and protection
+  status changes are reported on the first poll. The watcher compares check status,
+  so additional findings in an already open category do not trigger reminders.
+  Review the protection history for individual findings. Use `attesta health --json`
+  for the full current snapshot. A silent watcher alone cannot prove it is running.
+- State lives in the local database and survives restarts. Changing paths, thresholds,
+  services, requirements, confirmation count or interval creates a new profile and
+  restarts the daily summary. Use one profile at a time per database.
+  The watcher writes to stdout only. Use a supervisor to capture logs and monitor exits.
+  It neither restarts services nor contacts any provider. Stop with Ctrl+C.
+- Browser popups are separate and opt-in. With refresh enabled, the default limit
+  is one popup per 30 minutes per browser profile and origin. Choose 15 minutes,
+  an hour, or every new alert. A malware review can interrupt the routine cooldown
+  once per interval. Suppressed popups do not replay. Review the dashboard
+  and signed records for details even during a quiet period.
+
+### Daily digest and maintenance
+
+The watcher produces one summary after 24 hours and on the first poll at least
+24 hours after each summary. Read it anytime in Overview or a second terminal.
+The dashboard shows the latest stored sample. It marks an overdue watcher after
+twice its interval plus one minute. Watcher history is local operational data,
+separate from the signed evidence ledger.
+
+```sh
+attesta digest
+attesta --no-banner digest --json
+attesta silence all --minutes 45
+attesta silence all --minutes 0
+attesta silence backup --minutes 120
+```
+
+Use 1–1,440 minutes to pause routine notifications or zero to cancel that window.
+The CLI stores an absolute expiration in the installation database. Separate windows
+can overlap. Scans continue. A full maintenance window defers the automatic digest.
+Unresolved warnings can alert on the next poll after expiry. Open incidents do not
+repeat, and a reopened warning has a 30-minute cooldown from its previous alert.
+The watcher treats evidence verification failure, malware requiring review and confirmed
+disk or inode warnings at 98% or above as critical. These bypass maintenance.
+The protection worker's existing UTC quiet hours still apply to its own notifications.
+
+The digest covers the current UTC hour and 23 previous hourly buckets. It counts
+confirmed incidents even when muted, highlights checks that opened twice or more,
+and compares the first and last available hourly readings. Memory shows available
+capacity. Disk and inodes show usage. Gaps are not interpolated. The dashboard
+shows the last confirmed problems and suggested next steps, even during maintenance.
+
 ## Reliability and release checks
 
 Run these commands from the source checkout with Attesta installed. The scale profiles

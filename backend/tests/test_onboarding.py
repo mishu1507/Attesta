@@ -32,6 +32,18 @@ def test_guided_demo(launcher, monkeypatch, existing):
     assert any(args[-2:] == ("demo", "--once") for args in calls) == (not existing)
 
 
+def test_local_upgrades_installer_before_project(launcher, monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(launcher.shutil, "which", lambda name: None)
+    monkeypatch.setattr(launcher, "run", lambda *args, **kwargs: calls.append(args))
+    launcher.local()
+    python = calls[1][0]
+    assert str(python).startswith(str(tmp_path / ".attesta-local" / "venv"))
+    assert calls[1] == (python, "-m", "pip", "install", "--upgrade", "pip>=26.2,<27")
+    assert calls[2] == (python, "-m", "pip", "install", ".")
+
+
 def test_uninstall_preserves_volumes(launcher, monkeypatch):
     calls = []
     monkeypatch.setattr(launcher, "run", lambda *args, **kwargs: calls.append(args))

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import "./overview.css";
 import Posture, {type Assessment} from "./Posture";
 import Protection, {type ProtectionReport} from "./Protection";
+import HealthDigest, {type Digest} from "./HealthDigest";
 
 type Result = {time:string; id:string};
 type Report = {
@@ -10,6 +11,7 @@ type Report = {
   activity:{time:string;event:string;sequence:number}[];
   posture:Assessment|null;
   protection:ProtectionReport|null;
+  health_digest?:Digest;
   malware: (Result & {flagged:number; scanned:number; status:string; trigger:string;hash_list_entries?:number}) | null;
   integrity: (Result & {status:string; counts:Record<string,number>}) | null;
   hardening: (Result & {counts:Record<string,number>}) | null;
@@ -70,6 +72,7 @@ export default function Overview({base, history, reports}: {base:string;history?
     {!!attention.length && <article className="ov-alert"><strong>Needs attention</strong>
       <ul>{attention.map(text=><li key={String(text)}>{text}</li>)}</ul>
     </article>}
+    {data.health_digest && <HealthDigest data={data.health_digest}/>}
     {l.archived_untrusted > 0 && <article role="status"><strong>Signing key replaced</strong>
       <p>{l.archived_untrusted} records from a revoked signer are archived and excluded from verified evidence. Reassess affected assets before relying on old results.</p>
     </article>}
@@ -93,7 +96,8 @@ export default function Overview({base, history, reports}: {base:string;history?
       <p>No vulnerability assessments recorded yet.</p>}
     </article>
     {l.valid && data.posture && <Posture report={data.posture}/>}
-    {l.valid && <Protection report={data.protection} live={live} enableLive={()=>setLive(true)}/>}
+    {l.valid && <Protection report={data.protection} live={live} enableLive={()=>setLive(true)}
+      silences={data.health_digest?.silences}/>}
     <article><strong>Most recent result by check</strong>
       {rows.map(([name,item,summary,attention,command])=><div key={name} className="ov-result">
         <b>{name}</b>

@@ -38,6 +38,8 @@ def local():
     run(sys.executable, "-m", "venv", venv, env=env)
     bindir = venv / ("Scripts" if os.name == "nt" else "bin")
     python = bindir / ("python.exe" if os.name == "nt" else "python")
+    # Match the container bootstrap before processing project dependencies.
+    run(python, "-m", "pip", "install", "--upgrade", "pip>=26.2,<27", env=env)
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
     if npm:
         run(npm, "ci", cwd=ROOT / "frontend", env=env)

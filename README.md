@@ -34,6 +34,33 @@ Use `attesta --help` for commands, `attesta console` for an interactive session,
 `attesta --no-banner status --json` for automation. Run `attesta dashboard` in the
 same state directory to review those results in your browser. The CLI works independently.
 
+## Check a server from the terminal
+
+Run from the same private state directory as your recurring protection worker.
+
+```sh
+attesta health
+attesta --no-banner health --path /var --disk-limit 90 --memory-floor 10 --json
+attesta --no-banner health --watch 300 --path /var --also /srv --service nginx --require integrity --json
+attesta digest
+```
+
+The watcher checks every five minutes. It groups changes into one update and prints
+a daily digest. Run the last command in a second terminal for the latest summary. Omit
+`--service nginx` if that service is not expected. [Configure alerts](docs/operations.md#quiet-health-monitoring).
+
+This checks selected filesystems, Linux memory availability, evidence signatures and the
+latest recurring protection cycle in this installation. A one-time scan cannot clear
+a missed heartbeat. Review the output before treating the server as healthy.
+Exit 0 means the checked signals passed, 2 means review, 3 means incomplete or stale,
+and 1 indicates a command failure. Invalid command arguments may also return 2.
+
+Disk usage at or above 90% and Linux available memory below 10% trigger review by
+default. Memory comes from /proc/meminfo and can reflect host memory inside a container.
+For multiple workers sharing a ledger this checks only the most recent one. For
+multiple hosts, use [fleet status](docs/fleet.md). Each check verifies the full
+ledger, so measure runtime before scheduling it frequently.
+
 ## Try five synthetic servers
 
 Install Python 3.11+ and Docker Compose v2 or newer. The first build downloads dependencies. Run these commands in a terminal with Docker running. Windows users can substitute `py -3` for `python3`.

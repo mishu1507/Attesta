@@ -140,6 +140,22 @@ with tempfile.TemporaryDirectory() as target:
     print("Verified recurring protection restart and deduplication")
     worker = json.loads(subprocess.check_output(["attesta", "--no-banner", "protect", "status"]))
     assert worker["worker"]["overdue"] is False
+    subprocess.check_output(["attesta", "--no-banner", "silence", "all", "--minutes", "15"])
+    with subprocess.Popen(["attesta", "--no-banner", "health", "--watch", "300", "--json"],
+                          stdout=subprocess.PIPE, text=True) as watcher:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(watcher.stdout, selectors.EVENT_READ)
+                assert selector.select(25), "Critical alert was not delivered"
+                events = json.loads(watcher.stdout.readline())["changes"]
+                assert any(c["name"] == "malware" and c["severity"] == "critical" for c in events)
+        finally:
+            watcher.terminate()
+            watcher.wait(timeout=10)
+    digest = json.loads(subprocess.check_output(["attesta", "--no-banner", "digest", "--json"]))
+    assert digest["samples"] == 1 and "all" in digest["silences"]
+    assert any(issue["name"] == "malware" for issue in digest["issues"])
+    print("Verified offline maintenance, critical alert and health digest")
 with SessionLocal() as db:
     assert recovery_history(10, db)[0]["event"] == "batch_rollback_verified"
     assert hardening_history(10, db)[0]["id"] == report["id"]
